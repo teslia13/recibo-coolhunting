@@ -118,17 +118,44 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==========================================
-# 3. PROCESSAMENTO COM GEMINI API (COM RETRY AUTOMÁTICO)
+# 3. IDENTIFICAÇÃO AUTOMÁTICA DE MODELO DISPONÍVEL
 # ==========================================
+def get_available_model_name():
+    """Descobre dinamicamente os modelos ativos e suportados pela sua chave."""
+    supported_models = []
+    try:
+        for m in genai.list_models():
+            if "generateContent" in m.supported_generation_methods:
+                supported_models.append(m.name)
+        print(f"Modelos suportados encontrados na sua conta: {supported_models}")
+    except Exception as e:
+        print(f"[Aviso] Não foi possível listar modelos automaticamente: {e}")
+
+    # Prioridade de escolha: modelos flash rápidos e estáveis
+    for preferred in ["models/gemini-2.5-flash", "models/gemini-2.0-flash", "models/gemini-1.5-flash-latest"]:
+        if preferred in supported_models:
+            return preferred
+
+    # Se não encontrar os preferidos, pega o primeiro que tiver 'flash' ou o primeiro suportado
+    flash_models = [m for m in supported_models if "flash" in m]
+    if flash_models:
+        return flash_models[0]
+
+    if supported_models:
+        return supported_models[0]
+
+    # Fallback seguro caso a listagem falhe
+    return "gemini-2.5-flash"
+
+
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Variável GEMINI_API_KEY não encontrada nos Secrets!")
 
     genai.configure(api_key=api_key)
-
-    # Lista de modelos por ordem de prioridade estável no Free Tier
-    models_to_try = ["gemini-1.5-flash", "gemini-1.5-pro"]
+    chosen_model = get_available_model_name()
+    print(f"Modelo selecionado para execução: {chosen_model}")
 
     user_prompt = f"""
 Aqui estão os dados abertos coletados nesta manhã:
@@ -145,36 +172,29 @@ Aqui estão os dados abertos coletados nesta manhã:
 Processe essas informações, elimine o ruído corporativo e entregue o Daily Briefing formatado no padrão da recibo.
 """
 
-    last_exception = None
+    for attempt in range(1, 4):
+        try:
+            model = genai.GenerativeModel(
+                model_name=chosen_model,
+                system_instruction=RECIBO_SYSTEM_PROMPT,
+            )
+            response = model.generate_content(user_prompt)
+            if response and response.text:
+                return response.text
+        except Exception as e:
+            err_str = str(e).lower()
+            print(f"[Tentativa {attempt}/3] Erro no modelo {chosen_model}: {e}")
+            if "429" in err_str or "quota" in err_str:
+                print("Aguardando 30 segundos devido à cota de requisições...")
+                time.sleep(30)
+            else:
+                time.sleep(5)
 
-    for model_name in models_to_try:
-        print(f"Tentando gerar briefing com modelo: {model_name}...")
-        for attempt in range(1, 4):
-            try:
-                model = genai.GenerativeModel(
-                    model_name=model_name,
-                    system_instruction=RECIBO_SYSTEM_PROMPT,
-                )
-                response = model.generate_content(user_prompt)
-                if response and response.text:
-                    return response.text
-            except Exception as e:
-                last_exception = e
-                err_str = str(e).lower()
-                print(f"[Tentativa {attempt}/3] Falha no modelo {model_name}: {e}")
-
-                # Se for erro de cota por minuto (ResourceExhausted / 429), aguarda 30s
-                if "429" in err_str or "quota" in err_str or "exhausted" in err_str:
-                    print("Limite de cota temporária atingido. Aguardando 30 segundos antes de tentar novamente...")
-                    time.sleep(30)
-                else:
-                    time.sleep(5)
-
-    raise RuntimeError(f"Não foi possível gerar com nenhum dos modelos testados: {last_exception}")
+    raise RuntimeError("Falha ao gerar briefing após 3 tentativas.")
 
 
 # ==========================================
-# 4. ENVIO PARA O TELEGRAM BOT (COM SPLIT DE MSG)
+# 4. ENVIO PARA O TELEGRAM BOT (COM CHUNKING)
 # ==========================================
 def send_telegram_message(message: str):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -185,7 +205,6 @@ def send_telegram_message(message: str):
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
 
-    # Divide a mensagem se ultrapassar o limite de 4000 caracteres do Telegram
     max_len = 4000
     chunks = [message[i : i + max_len] for i in range(0, len(message), max_len)]
 
@@ -197,16 +216,14 @@ def send_telegram_message(message: str):
             "disable_web_page_preview": True,
         }
         resp = requests.post(url, json=payload, timeout=20)
-
-        # Fallback para texto simples se houver caractere especial quebrando o Markdown
         if resp.status_code != 200:
             payload.pop("parse_mode", None)
             resp = requests.post(url, json=payload, timeout=20)
 
-        if resp.status_code != 200:
-            print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
-        else:
+        if resp.status_code == 200:
             print("Parte do briefing entregue com sucesso!")
+        else:
+            print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
 
 
 # ==========================================
@@ -220,7 +237,7 @@ if __name__ == "__main__":
         "tiktok": "\n".join(TIKTOK_MONITORED_TOPICS),
     }
 
-    print("Processando inteligência editorial via Gemini API...")
+    print("Processando inteligência editorial...")
     daily_report = generate_briefing(collected_data)
 
     print("Disparando para o Telegram...")
