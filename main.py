@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import xml.etree.ElementTree as ET
 import requests
 import google.generativeai as genai
@@ -14,7 +15,7 @@ CULTURE_FEEDS = {
     "i-D Magazine": "https://i-d.vice.com/en/rss",
 }
 
-# Tópicos de observação cultural, estética e negócios no TikTok Brasil
+# Tópicos de observação cultural, estética e negócios no Brasil
 TIKTOK_MONITORED_TOPICS = [
     # Moda Circular & Garimpo
     "#brecho",
@@ -41,11 +42,11 @@ TIKTOK_MONITORED_TOPICS = [
 
 
 def fetch_google_trends():
-    """Coleta os tópicos mais buscados nas últimas 24h no Brasil via RSS aberto do Google."""
+    """Coleta os tópicos mais buscados nas últimas 24h no Brasil via RSS oficial do Google."""
     trends = []
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        response = requests.get(GOOGLE_TRENDS_RSS_BR, headers=headers, timeout=10)
+        response = requests.get(GOOGLE_TRENDS_RSS_BR, headers=headers, timeout=12)
         if response.status_code == 200:
             root = ET.fromstring(response.content)
             for item in root.findall(".//item")[:10]:
@@ -59,12 +60,12 @@ def fetch_google_trends():
 
 
 def fetch_culture_rss():
-    """Coleta manchetes culturais recentes de portais de referência em moda e vanguarda visual."""
+    """Coleta manchetes de portais culturais e vanguarda visual."""
     news_items = []
     headers = {"User-Agent": "Mozilla/5.0"}
     for source_name, url in CULTURE_FEEDS.items():
         try:
-            resp = requests.get(url, headers=headers, timeout=10)
+            resp = requests.get(url, headers=headers, timeout=12)
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
                 for item in root.findall(".//item")[:3]:
@@ -117,7 +118,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==========================================
-# 3. PROCESSAMENTO COM GEMINI API
+# 3. PROCESSAMENTO COM GEMINI API (COM RETRY AUTOMÁTICO)
 # ==========================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
@@ -125,10 +126,9 @@ def generate_briefing(raw_data: dict) -> str:
         raise ValueError("Variável GEMINI_API_KEY não encontrada nos Secrets!")
 
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(
-        model_name="gemini-3.8-flash",
-        system_instruction=RECIBO_SYSTEM_PROMPT,
-    )
+
+    # Lista de modelos por ordem de prioridade estável no Free Tier
+    models_to_try = ["gemini-1.5-flash", "gemini-1.5-pro"]
 
     user_prompt = f"""
 Aqui estão os dados abertos coletados nesta manhã:
@@ -144,12 +144,37 @@ Aqui estão os dados abertos coletados nesta manhã:
 
 Processe essas informações, elimine o ruído corporativo e entregue o Daily Briefing formatado no padrão da recibo.
 """
-    response = model.generate_content(user_prompt)
-    return response.text
+
+    last_exception = None
+
+    for model_name in models_to_try:
+        print(f"Tentando gerar briefing com modelo: {model_name}...")
+        for attempt in range(1, 4):
+            try:
+                model = genai.GenerativeModel(
+                    model_name=model_name,
+                    system_instruction=RECIBO_SYSTEM_PROMPT,
+                )
+                response = model.generate_content(user_prompt)
+                if response and response.text:
+                    return response.text
+            except Exception as e:
+                last_exception = e
+                err_str = str(e).lower()
+                print(f"[Tentativa {attempt}/3] Falha no modelo {model_name}: {e}")
+
+                # Se for erro de cota por minuto (ResourceExhausted / 429), aguarda 30s
+                if "429" in err_str or "quota" in err_str or "exhausted" in err_str:
+                    print("Limite de cota temporária atingido. Aguardando 30 segundos antes de tentar novamente...")
+                    time.sleep(30)
+                else:
+                    time.sleep(5)
+
+    raise RuntimeError(f"Não foi possível gerar com nenhum dos modelos testados: {last_exception}")
 
 
 # ==========================================
-# 4. ENVIO PARA O TELEGRAM BOT
+# 4. ENVIO PARA O TELEGRAM BOT (COM SPLIT DE MSG)
 # ==========================================
 def send_telegram_message(message: str):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -159,23 +184,29 @@ def send_telegram_message(message: str):
         raise ValueError("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID não foram configurados!")
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": message,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True,
-    }
 
-    resp = requests.post(url, json=payload, timeout=20)
-    # Fallback para envio em texto simples caso haja caracteres especiais não suportados no Markdown
-    if resp.status_code != 200:
-        payload.pop("parse_mode", None)
+    # Divide a mensagem se ultrapassar o limite de 4000 caracteres do Telegram
+    max_len = 4000
+    chunks = [message[i : i + max_len] for i in range(0, len(message), max_len)]
+
+    for chunk in chunks:
+        payload = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "Markdown",
+            "disable_web_page_preview": True,
+        }
         resp = requests.post(url, json=payload, timeout=20)
 
-    if resp.status_code == 200:
-        print("Briefing disparado com sucesso para o Telegram!")
-    else:
-        print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
+        # Fallback para texto simples se houver caractere especial quebrando o Markdown
+        if resp.status_code != 200:
+            payload.pop("parse_mode", None)
+            resp = requests.post(url, json=payload, timeout=20)
+
+        if resp.status_code != 200:
+            print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
+        else:
+            print("Parte do briefing entregue com sucesso!")
 
 
 # ==========================================
@@ -189,8 +220,8 @@ if __name__ == "__main__":
         "tiktok": "\n".join(TIKTOK_MONITORED_TOPICS),
     }
 
-    print("Processando inteligência editorial via Gemini 2.5 Flash...")
+    print("Processando inteligência editorial via Gemini API...")
     daily_report = generate_briefing(collected_data)
 
-    print("Enviando para o Telegram...")
+    print("Disparando para o Telegram...")
     send_telegram_message(daily_report)
