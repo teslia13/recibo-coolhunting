@@ -107,4 +107,90 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
   *Slide 2 a 4:* [Conceito visual / foto crua]
   *Slide final:* [Comando comercial direto]
 
-- *Pauta 3 (
+- *Pauta 3 (Stories Diário / Pesquisa Visual):*
+  *Frame:* [Indicação de livro, frame de cinema (David Lynch/Wong Kar-Wai) ou detalhe de tecido para postar com café]
+
+🎯 *3. ÁUDIOS, HASHTAGS & SINAIS FRACOS*
+- *Tags de nicho recomendadas:* (Max 3 tags cirúrgicas)
+- *Diretriz de Algoritmo Meta:* (Um lembrete prático de timing, retenção ou distribuição)
+"""
+
+
+# ==========================================
+# 3. PROCESSAMENTO COM GEMINI API
+# ==========================================
+def generate_briefing(raw_data: dict) -> str:
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("Variável GEMINI_API_KEY não encontrada nos Secrets!")
+
+    genai.configure(api_key=api_key)
+    model = genai.GenerativeModel(
+        model_name="gemini-2.5-flash",
+        system_instruction=RECIBO_SYSTEM_PROMPT,
+    )
+
+    user_prompt = f"""
+Aqui estão os dados abertos coletados nesta manhã:
+
+[GOOGLE TRENDS BRASIL (Últimas 24h)]
+{raw_data['trends']}
+
+[MANCHETES DE CULTURA, MODA E ARTE (RSS)]
+{raw_data['rss']}
+
+[MICRO-TENDÊNCIAS & SINAIS MONITORADOS (TIKTOK/REELS)]
+{raw_data['tiktok']}
+
+Processe essas informações, elimine o ruído corporativo e entregue o Daily Briefing formatado no padrão da recibo.
+"""
+    response = model.generate_content(user_prompt)
+    return response.text
+
+
+# ==========================================
+# 4. ENVIO PARA O TELEGRAM BOT
+# ==========================================
+def send_telegram_message(message: str):
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+
+    if not token or not chat_id:
+        raise ValueError("TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID não foram configurados!")
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": message,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": True,
+    }
+
+    resp = requests.post(url, json=payload, timeout=20)
+    # Fallback para envio em texto simples caso haja caracteres especiais não suportados no Markdown
+    if resp.status_code != 200:
+        payload.pop("parse_mode", None)
+        resp = requests.post(url, json=payload, timeout=20)
+
+    if resp.status_code == 200:
+        print("Briefing disparado com sucesso para o Telegram!")
+    else:
+        print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
+
+
+# ==========================================
+# 5. EXECUÇÃO PRINCIPAL
+# ==========================================
+if __name__ == "__main__":
+    print("Iniciando coleta de dados abertos...")
+    collected_data = {
+        "trends": fetch_google_trends(),
+        "rss": fetch_culture_rss(),
+        "tiktok": "\n".join(TIKTOK_MONITORED_TOPICS),
+    }
+
+    print("Processando inteligência editorial via Gemini 2.5 Flash...")
+    daily_report = generate_briefing(collected_data)
+
+    print("Enviando para o Telegram...")
+    send_telegram_message(daily_report)
