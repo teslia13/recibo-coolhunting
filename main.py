@@ -12,7 +12,7 @@ GOOGLE_TRENDS_RSS_BR = "https://trends.google.com/trending/rss?geo=BR"
 
 CULTURE_FEEDS = {
     "Dazed Digital": "https://www.dazeddigital.com/rss",
-    "i-D Magazine": "https://i-d.vice.com/en/rss",
+    "Highsnobiety": "https://www.highsnobiety.com/feed/",
 }
 
 # Tópicos de observação cultural, estética e negócios no Brasil
@@ -60,17 +60,18 @@ def fetch_google_trends():
 
 
 def fetch_culture_rss():
-    """Coleta manchetes de portais culturais e vanguarda visual."""
+    """Coleta manchetes de portais culturais e vanguarda visual de forma resiliente."""
     news_items = []
     headers = {"User-Agent": "Mozilla/5.0"}
     for source_name, url in CULTURE_FEEDS.items():
         try:
-            resp = requests.get(url, headers=headers, timeout=12)
+            resp = requests.get(url, headers=headers, timeout=10)
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
                 for item in root.findall(".//item")[:3]:
                     title = item.find("title").text if item.find("title") is not None else ""
-                    news_items.append(f"[{source_name}] {title}")
+                    if title:
+                        news_items.append(f"[{source_name}] {title}")
         except Exception as e:
             print(f"[Aviso] Falha ao coletar {source_name}: {e}")
     return "\n".join(news_items) if news_items else "Sem dados culturais hoje."
@@ -118,44 +119,21 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==========================================
-# 3. IDENTIFICAÇÃO AUTOMÁTICA DE MODELO DISPONÍVEL
+# 3. GERAÇÃO COM O MODELO ATIVO (GEMINI 3.8 FLASH)
 # ==========================================
-def get_available_model_name():
-    """Descobre dinamicamente os modelos ativos e suportados pela sua chave."""
-    supported_models = []
-    try:
-        for m in genai.list_models():
-            if "generateContent" in m.supported_generation_methods:
-                supported_models.append(m.name)
-        print(f"Modelos suportados encontrados na sua conta: {supported_models}")
-    except Exception as e:
-        print(f"[Aviso] Não foi possível listar modelos automaticamente: {e}")
-
-    # Prioridade de escolha: modelos flash rápidos e estáveis
-    for preferred in ["models/gemini-2.5-flash", "models/gemini-2.0-flash", "models/gemini-1.5-flash-latest"]:
-        if preferred in supported_models:
-            return preferred
-
-    # Se não encontrar os preferidos, pega o primeiro que tiver 'flash' ou o primeiro suportado
-    flash_models = [m for m in supported_models if "flash" in m]
-    if flash_models:
-        return flash_models[0]
-
-    if supported_models:
-        return supported_models[0]
-
-    # Fallback seguro caso a listagem falhe
-    return "gemini-2.5-flash"
-
-
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Variável GEMINI_API_KEY não encontrada nos Secrets!")
 
     genai.configure(api_key=api_key)
-    chosen_model = get_available_model_name()
-    print(f"Modelo selecionado para execução: {chosen_model}")
+
+    # Modelos confirmados como ativos na sua conta (imagem 50571e.png)
+    models_to_try = [
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
+        "gemini-3.7-flash",
+    ]
 
     user_prompt = f"""
 Aqui estão os dados abertos coletados nesta manhã:
@@ -172,25 +150,30 @@ Aqui estão os dados abertos coletados nesta manhã:
 Processe essas informações, elimine o ruído corporativo e entregue o Daily Briefing formatado no padrão da recibo.
 """
 
-    for attempt in range(1, 4):
-        try:
-            model = genai.GenerativeModel(
-                model_name=chosen_model,
-                system_instruction=RECIBO_SYSTEM_PROMPT,
-            )
-            response = model.generate_content(user_prompt)
-            if response and response.text:
-                return response.text
-        except Exception as e:
-            err_str = str(e).lower()
-            print(f"[Tentativa {attempt}/3] Erro no modelo {chosen_model}: {e}")
-            if "429" in err_str or "quota" in err_str:
-                print("Aguardando 30 segundos devido à cota de requisições...")
-                time.sleep(30)
-            else:
-                time.sleep(5)
+    last_error = None
+    for model_name in models_to_try:
+        print(f"Tentando gerar briefing com o modelo: {model_name}...")
+        for attempt in range(1, 4):
+            try:
+                model = genai.GenerativeModel(
+                    model_name=model_name,
+                    system_instruction=RECIBO_SYSTEM_PROMPT,
+                )
+                response = model.generate_content(user_prompt)
+                if response and response.text:
+                    print(f"Briefing gerado com sucesso pelo modelo {model_name}!")
+                    return response.text
+            except Exception as e:
+                last_error = e
+                err_text = str(e).lower()
+                print(f"[Tentativa {attempt}/3] Falha em {model_name}: {e}")
+                if "429" in err_text or "quota" in err_text:
+                    print("Aguardando 30 segundos devido à cota por minuto...")
+                    time.sleep(30)
+                else:
+                    time.sleep(5)
 
-    raise RuntimeError("Falha ao gerar briefing após 3 tentativas.")
+    raise RuntimeError(f"Falha ao gerar briefing com todos os modelos disponíveis: {last_error}")
 
 
 # ==========================================
@@ -216,12 +199,13 @@ def send_telegram_message(message: str):
             "disable_web_page_preview": True,
         }
         resp = requests.post(url, json=payload, timeout=20)
+        # Se falhar pelo Markdown do Telegram, envia em formato texto limpo
         if resp.status_code != 200:
             payload.pop("parse_mode", None)
             resp = requests.post(url, json=payload, timeout=20)
 
         if resp.status_code == 200:
-            print("Parte do briefing entregue com sucesso!")
+            print("Parte do briefing entregue com sucesso no Telegram!")
         else:
             print(f"Erro ao disparar mensagem para o Telegram: {resp.text}")
 
