@@ -10,47 +10,42 @@ import google.generativeai as genai
 # ==============================================================================
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
 
-# Repositórios culturais estrangeiros e nacionais de vanguarda
 GLOBAL_CULTURE_FEEDS = {
-    # Moda, Vanguarda e Streetwear Global
     "Dazed": "https://www.dazeddigital.com/rss",
     "Hypebeast": "https://hypebeast.com/feed",
     "Vogue Global": "https://www.vogue.com/feed/rss",
     "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
-    # Design, Arquitetura e Artes Visuais
     "It's Nice That": "https://www.itsnicethat.com/articles.atom",
     "Dezeen": "https://www.dezeen.com/feed/",
-    "Designboom": "https://www.designboom.com/weblog/rss.php",
-    # Ensaio, Literatura e Crítica Cultural
     "The New Yorker": "https://www.newyorker.com/feed/culture",
-    "The Paris Review": "https://www.theparisreview.org/blog/feed",
 }
 
-# Consultas de nicho e relatórios de inteligência de consumo
 NICHE_RADAR_QUERIES = [
     "WGSN trend forecast",
     "Business of Fashion",
     "brecho vintage garimpo",
     "moda circular sustentabilidade tecido",
     "estetica brat anti-design",
-    "micro trends tiktok fashion",
 ]
+
+REQUEST_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
 
 
 def fetch_viral_brazil():
-    """Coleta o que já explodiu em buscas e virais populares no Brasil nas últimas 24h."""
+    """Coleta o que explodiu em buscas e virais populares no Brasil nas últimas 24h."""
     virals = []
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=headers, timeout=12)
+        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
         if resp.status_code == 200:
             root = ET.fromstring(resp.content)
-            for item in root.findall(".//item")[:10]:
+            for item in root.findall(".//item")[:8]:
                 title = item.find("title").text if item.find("title") is not None else ""
                 approx_traffic = item.find("{https://trends.google.com/trending/rss}approx_traffic")
                 traffic_str = f" (~{approx_traffic.text} buscas)" if approx_traffic is not None else ""
                 description = item.find("description").text if item.find("description") is not None else ""
-                clean_desc = description.split("<")[0][:140] if description else ""
+                clean_desc = description.split("<")[0][:120] if description else ""
                 virals.append(f"• {title}{traffic_str} — {clean_desc}")
     except Exception as e:
         print(f"[Aviso] Falha ao coletar Google Trends: {e}")
@@ -58,12 +53,11 @@ def fetch_viral_brazil():
 
 
 def fetch_global_niche_feeds():
-    """Varre publicações de vanguarda internacionais para detectar o que ainda é nicho."""
+    """Varre publicações de vanguarda internacionais de forma rápida e segura."""
     niche_news = []
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     for source_name, url in GLOBAL_CULTURE_FEEDS.items():
         try:
-            resp = requests.get(url, headers=headers, timeout=6)
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
                 items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
@@ -72,18 +66,17 @@ def fetch_global_niche_feeds():
                     if title_elem is not None and title_elem.text:
                         niche_news.append(f"[{source_name}] {title_elem.text.strip()}")
         except Exception as e:
-            print(f"[Aviso] Falha ao coletar {source_name}: {e}")
+            print(f"[Aviso] Ignorando feed lento ou inacessível ({source_name}): {e}")
     return "\n".join(niche_news) if niche_news else "Sem notícias internacionais hoje."
 
 
 def fetch_micro_trend_signals():
-    """Coleta o que os radares e institutos de tendências estão debatendo na web aberta."""
+    """Coleta sinais do ecossistema de moda circular e tendências na web aberta."""
     signals = []
-    headers = {"User-Agent": "Mozilla/5.0"}
     for query in NICHE_RADAR_QUERIES:
         try:
             url = f"https://news.google.com/rss/search?q={query}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
-            resp = requests.get(url, headers=headers, timeout=6)
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
                 for item in root.findall(".//item")[:2]:
@@ -105,7 +98,7 @@ Liana é a curadora, diretora criativa e a voz autêntica da marca. Ela NÃO que
 
 O SEU PAPEL É APENAS ENTREGAR OS FATOS BRUTOS DIVIDIDOS EM DOIS EIXOS ESTRATÉGICOS:
 1. O QUE ESTÁ VIRALIZANDO / VIRALIZADO: Assuntos em explosão de massa no Brasil para Liana surfar na onda (Stories de opinião, cortes rápidos, pitacos).
-2. O QUE ESTÁ NICHADO / SUBTERRÂNEO: Tendências emergentes, ensaios e manchetes do circuito internacional (Dazed, Vogue, New Yorker, Dezeen, Paris Review, Hypebeast, etc.) para Liana ser a porta-voz pioneira antes de virar moda óbvia no Brasil.
+2. O QUE ESTÁ NICHADO / SUBTERRÂNEO: Tendências emergentes, ensaios e manchetes do circuito internacional (Dazed, Vogue, New Yorker, Dezeen, Hypebeast, etc.) para Liana ser a porta-voz pioneira antes de virar moda óbvia no Brasil.
 
 REGRAS DE OURO:
 - IDIOMA: Toda a resposta DEVE ser entregue estritamente em PORTUGUÊS DO BRASIL fluente, natural e afiado. Mesmo que a manchete ou sinal venha em inglês de veículos estrangeiros, traduza o fato e explique seu significado em português.
@@ -119,7 +112,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 (Destaque 2 ou 3 assuntos que explodiram em buscas/discussões no Brasil hoje. Cite o fato real, volume de busca e a polêmica popular por trás.)
 
 🔮 *2. O QUE AINDA É NICHO / SUBTERRÂNEO (SER A PORTA-VOZ)*
-(Destaque 2 ou 3 sinais apurados nas publicações estrangeiras de vanguarda — Vogue, New Yorker, Dazed, Dezeen, Paris Review, etc. Explique em português o que essa notícia/estética representa antes de virar massa no Brasil.)
+(Destaque 2 ou 3 sinais apurados nas publicações estrangeiras de vanguarda — Vogue, New Yorker, Dazed, Dezeen, etc. Explique em português o que essa notícia/estética representa antes de virar massa no Brasil.)
 
 ⚡ *3. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
 - *Faísca 1 (Em cima do Viral):* [Uma pergunta ou provocação de 1 linha para surfar na onda do assunto mais falado de hoje com acidez]
@@ -162,7 +155,7 @@ Traduza e processe tudo para Português do Brasil. Estruture o relatório separa
     last_error = None
     for model_name in models_to_try:
         print(f"Processando radar com {model_name}...")
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
                 model = genai.GenerativeModel(
                     model_name=model_name,
@@ -174,12 +167,12 @@ Traduza e processe tudo para Português do Brasil. Estruture o relatório separa
             except Exception as e:
                 last_error = e
                 err_text = str(e).lower()
-                print(f"[Tentativa {attempt}/3] Falha em {model_name}: {e}")
+                print(f"[Tentativa {attempt}/2] Falha em {model_name}: {e}")
                 if "429" in err_text or "quota" in err_text:
-                    print("Aguardando 30s por limite de requisições...")
-                    time.sleep(30)
+                    print("Aguardando 15s por limite de requisições...")
+                    time.sleep(15)
                 else:
-                    time.sleep(5)
+                    time.sleep(3)
 
     raise RuntimeError(f"Erro em todos os modelos: {last_error}")
 
@@ -206,10 +199,10 @@ def send_telegram_message(message: str):
             "parse_mode": "Markdown",
             "disable_web_page_preview": True,
         }
-        resp = requests.post(url, json=payload, timeout=20)
+        resp = requests.post(url, json=payload, timeout=10)
         if resp.status_code != 200:
             payload.pop("parse_mode", None)
-            resp = requests.post(url, json=payload, timeout=20)
+            resp = requests.post(url, json=payload, timeout=10)
 
         if resp.status_code == 200:
             print("Radar entregue com sucesso!")
