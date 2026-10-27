@@ -475,10 +475,9 @@ def generate_briefing(raw_data: dict) -> str:
 
     client = genai.Client(api_key=api_key)
 
-    # Modelos ativos e vigentes da API
     models_to_try = [
-        "gemini-3.8-flash",
-        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
     ]
 
     user_prompt = f"""
@@ -555,4 +554,59 @@ def send_telegram_message(message: str):
     max_len = 3900
 
     chunks = []
-    if len(message)
+    if len(message) <= max_len:
+        chunks.append(message)
+    else:
+        current_chunk = ""
+        paragraphs = message.split("\n\n")
+        for p in paragraphs:
+            if len(current_chunk) + len(p) + 2 > max_len:
+                if current_chunk:
+                    chunks.append(current_chunk.strip())
+                current_chunk = p + "\n\n"
+            else:
+                current_chunk += p + "\n\n"
+        if current_chunk.strip():
+            chunks.append(current_chunk.strip())
+
+    for idx, chunk in enumerate(chunks, start=1):
+        payload = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "Markdown",
+            "disable_web_page_preview": True,
+        }
+        resp = requests.post(url, json=payload, timeout=12)
+        if resp.status_code != 200:
+            payload.pop("parse_mode", None)
+            resp = requests.post(url, json=payload, timeout=12)
+
+        if resp.status_code == 200:
+            print(f"Parte {idx}/{len(chunks)} entregue no Telegram com sucesso.")
+        else:
+            print(f"Erro ao entregar parte {idx}: {resp.text}")
+
+
+# ==============================================================================
+# 6. EXECUÇÃO
+# ==============================================================================
+if __name__ == "__main__":
+    print("Iniciando varredura e inteligência de fontes abertas...")
+    raw_data = {
+        "trends": fetch_google_trends(),
+        "culture": fetch_culture_feeds(),
+        "cinema": fetch_cinema_and_critics(),
+        "fashion_streetwear": fetch_fashion_and_streetwear(),
+        "reddit_books": fetch_reddit_and_books(),
+        "benchmarks": fetch_segment_benchmarks(),
+        "tiktok": fetch_tiktok_trends(),
+        "music": fetch_top_music(),
+        "events": fetch_upcoming_events(),
+    }
+
+    print("Sintetizando inteligência editorial via Gemini API...")
+    report = generate_briefing(raw_data)
+
+    print("Disparando Daily Briefing para o Telegram...")
+    send_telegram_message(report)
+    print("Pipeline concluído com sucesso!")
