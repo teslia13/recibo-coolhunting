@@ -5,7 +5,8 @@ import datetime
 import urllib.parse
 import xml.etree.ElementTree as ET
 import requests
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 # ==============================================================================
 # 1. MAPEAMENTO DE FONTES & CONFIGURAÇÕES GLOBAIS
@@ -15,7 +16,7 @@ REQUEST_HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "python:recibo.coolhunting.bot:v3.0 (by /u/recibo_curadoria)"
+    "User-Agent": "python:recibo.coolhunting.bot:v3.1 (by /u/recibo_curadoria)"
 }
 
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
@@ -28,22 +29,18 @@ TRENDS_CATEGORIES = {
 }
 
 CULTURE_FEEDS = {
-    # Arte Contemporânea & Mercado
     "Artsy": "https://www.artsy.net/rss/news",
     "Artnet News": "https://news.artnet.com/feed",
     "Frieze": "https://www.frieze.com/rss.xml",
     "Colossal": "https://www.thisiscolossal.com/feed/",
     "The Art Story": "https://www.theartstory.org/blog/feed",
-    # Arquitetura & Design
     "ArchDaily": "https://www.archdaily.com/feed",
     "Dezeen": "https://www.dezeen.com/feed/",
     "Designboom": "https://designboom.com/weblog/rss.php",
     "It's Nice That": "https://www.itsnicethat.com/articles.atom",
-    # Moda de Vanguarda & Imagem
     "Vogue Global": "https://www.vogue.com/feed/rss",
     "Dazed Digital": "https://www.dazeddigital.com/rss",
     "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
-    # Ensaios & Literatura
     "The New Yorker": "https://www.newyorker.com/feed/culture",
     "The Paris Review": "https://www.theparisreview.org/blog/feed",
 }
@@ -118,5 +115,496 @@ GLOBAL_MUSIC_FEED = "https://rss.applemarketingtools.com/api/v2/us/music/most-pl
 
 
 # ==============================================================================
-# 2. FUNÇÕES DE COLETA FACTUAL (ANTI-ALUCINAÇÃO & RESILIENTES)
+# 2. FUNÇÕES DE RECOLHA FACTUAL
 # ==============================================================================
+def safe_parse_xml(content: bytes):
+    try:
+        return ET.fromstring(content)
+    except Exception:
+        return None
+
+
+def fetch_google_trends():
+    data = {"geral": [], "categorias": {}}
+    try:
+        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
+        if resp.status_code == 200:
+            root = safe_parse_xml(resp.content)
+            if root is not None:
+                for item in root.findall(".//item")[:3]:
+                    title = item.find("title").text if item.find("title") is not None else ""
+                    traffic = item.find("{https://trends.google.com/trending/rss}approx_traffic")
+                    traffic_str = f" (+{traffic.text} buscas)" if traffic is not None else ""
+                    desc = item.find("description").text if item.find("description") is not None else ""
+                    clean_desc = desc.split("<")[0][:80] if desc else ""
+                    query_url = f"https://trends.google.com/trends/explore?geo=BR&q={urllib.parse.quote(title)}"
+                    if title:
+                        data["geral"].append(f"• {title}{traffic_str} — {clean_desc} | Link: {query_url}")
+    except Exception as e:
+        print(f"[Aviso] Falha Trends Geral: {e}")
+
+    for cat_name, query in TRENDS_CATEGORIES.items():
+        data["categorias"][cat_name] = []
+        try:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is not None:
+                    for item in root.findall(".//item")[:3]:
+                        title = item.find("title").text if item.find("title") is not None else ""
+                        link = item.find("link").text if item.find("link") is not None else ""
+                        if title and link:
+                            data["categorias"][cat_name].append(f"• {title.strip()} | Link: {link.strip()}")
+        except Exception as e:
+            print(f"[Aviso] Falha Trends {cat_name}: {e}")
+
+    out = ["=== TOP 3 GERAL ==="]
+    out.extend(data["geral"] if data["geral"] else ["• Erro na requisição (dados indisponíveis no momento)."])
+    for cat, items in data["categorias"].items():
+        out.append(f"\n=== {cat.upper()} ===")
+        out.extend(items if items else ["• Erro na requisição (dados indisponíveis no momento)."])
+    return "\n".join(out)
+
+
+def fetch_culture_feeds():
+    news = []
+    for source_name, url in CULTURE_FEEDS.items():
+        try:
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=5)
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is None:
+                    continue
+                items = root.findall(".//item")
+                if items:
+                    for item in items[:1]:
+                        t = item.find("title")
+                        l = item.find("link")
+                        if t is not None and t.text and l is not None and l.text:
+                            news.append(f"[{source_name}] {t.text.strip()} | Link: {l.text.strip()}")
+                else:
+                    entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                    for entry in entries[:1]:
+                        t = entry.find("{http://www.w3.org/2005/Atom}title")
+                        l_elem = entry.find("{http://www.w3.org/2005/Atom}link")
+                        href = l_elem.attrib.get("href", "") if l_elem is not None else ""
+                        if t is not None and t.text and href:
+                            news.append(f"[{source_name}] {t.text.strip()} | Link: {href.strip()}")
+        except Exception as e:
+            print(f"[Aviso] Falha feed {source_name}: {e}")
+
+    return "\n".join(news) if news else "• Erro na requisição (dados indisponíveis no momento)."
+
+
+def fetch_cinema_and_critics():
+    cinema_data = {"bilheteria": [], "letterboxd": []}
+
+    queries_box = [
+        ("Global", "Box Office Mojo weekend top 10 movies"),
+        ("Brasil", "Filme B renda bilheteria brasil fim de semana")
+    ]
+    for scope, q in queries_box:
+        try:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is not None:
+                    for item in root.findall(".//item")[:2]:
+                        t = item.find("title").text if item.find("title") is not None else ""
+                        l = item.find("link").text if item.find("link") is not None else ""
+                        if t and l:
+                            cinema_data["bilheteria"].append(f"• [{scope}] {t.strip()} | Link: {l.strip()}")
+        except Exception as e:
+            print(f"[Aviso] Falha Bilheteria {scope}: {e}")
+
+    try:
+        url_lb = "https://news.google.com/rss/search?q=letterboxd+popular+films+critics+rotten+tomatoes&hl=en-US&gl=US&ceid=US:en"
+        resp = requests.get(url_lb, headers=REQUEST_HEADERS, timeout=4)
+        if resp.status_code == 200:
+            root = safe_parse_xml(resp.content)
+            if root is not None:
+                for item in root.findall(".//item")[:3]:
+                    t = item.find("title").text if item.find("title") is not None else ""
+                    l = item.find("link").text if item.find("link") is not None else ""
+                    if t and l:
+                        cinema_data["letterboxd"].append(f"• [Letterboxd/Crítica] {t.strip()} | Link: {l.strip()}")
+    except Exception as e:
+        print(f"[Aviso] Falha Radar Letterboxd: {e}")
+
+    out = ["=== BILHETERIAS DO MOMENTO ==="]
+    out.extend(cinema_data["bilheteria"] if cinema_data["bilheteria"] else ["• Erro na requisição (dados indisponíveis no momento)."])
+    out.append("\n=== RADAR LETTERBOXD & FORA DO MAINSTREAM ===")
+    out.extend(cinema_data["letterboxd"] if cinema_data["letterboxd"] else ["• Erro na requisição (dados indisponíveis no momento)."])
+    return "\n".join(out)
+
+
+def fetch_fashion_and_streetwear():
+    findings = []
+    for sub, url in FASHION_STREETWEAR_SUBS.items():
+        try:
+            resp = requests.get(url, headers=REDDIT_HEADERS, timeout=5)
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is not None:
+                    entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                    for entry in entries[:2]:
+                        t = entry.find("{http://www.w3.org/2005/Atom}title")
+                        l = entry.find("{http://www.w3.org/2005/Atom}link")
+                        href = l.attrib.get("href", "") if l is not None else ""
+                        if t is not None and t.text and href:
+                            clean_t = t.text.replace("[Discussion]", "").replace("[Inspo]", "").strip()
+                            findings.append(f"• [r/{sub}] {clean_t} | Link: {href}")
+        except Exception as e:
+            print(f"[Aviso] Falha r/{sub}: {e}")
+
+    return "\n".join(findings) if findings else "• Erro na requisição (dados indisponíveis no momento)."
+
+
+def fetch_reddit_and_books():
+    findings = []
+    for sub, url in OTHER_REDDIT_SUBS.items():
+        try:
+            resp = requests.get(url, headers=REDDIT_HEADERS, timeout=4)
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is not None:
+                    entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                    for entry in entries[:1]:
+                        t = entry.find("{http://www.w3.org/2005/Atom}title")
+                        l = entry.find("{http://www.w3.org/2005/Atom}link")
+                        href = l.attrib.get("href", "") if l is not None else ""
+                        if t is not None and t.text and href:
+                            clean_t = t.text.replace("[Discussion]", "").strip()
+                            findings.append(f"• [r/{sub}] {clean_t} | Link: {href}")
+        except Exception as e:
+            print(f"[Aviso] Falha r/{sub}: {e}")
+
+    try:
+        url_books = "https://news.google.com/rss/search?q=livros+mais+vendidos+brasil+publishnews+amazon&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+        resp = requests.get(url_books, headers=REQUEST_HEADERS, timeout=4)
+        if resp.status_code == 200:
+            root = safe_parse_xml(resp.content)
+            if root is not None:
+                for item in root.findall(".//item")[:2]:
+                    t = item.find("title").text if item.find("title") is not None else ""
+                    l = item.find("link").text if item.find("link") is not None else ""
+                    if t and l:
+                        findings.append(f"• [MERCADO EDITORIAL] {t.strip()} | Link: {l.strip()}")
+    except Exception as e:
+        print(f"[Aviso] Falha Livros: {e}")
+
+    return "\n".join(findings) if findings else "• Erro na requisição (dados indisponíveis no momento)."
+
+
+def fetch_segment_benchmarks():
+    benchmarks = []
+    for seg_name, query in BENCHMARK_SEGMENTS.items():
+        try:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
+            items_found = []
+            if resp.status_code == 200:
+                root = safe_parse_xml(resp.content)
+                if root is not None:
+                    for item in root.findall(".//item")[:2]:
+                        t = item.find("title").text if item.find("title") is not None else ""
+                        l = item.find("link").text if item.find("link") is not None else ""
+                        if t and l:
+                            items_found.append(f"• {t.strip()} | Link: {l.strip()}")
+            if items_found:
+                benchmarks.append(f"📂 *{seg_name.upper()}*\n" + "\n".join(items_found))
+            else:
+                benchmarks.append(f"📂 *{seg_name.upper()}*\n• Erro na requisição (dados indisponíveis no momento).")
+        except Exception as e:
+            print(f"[Aviso] Falha Benchmark {seg_name}: {e}")
+            benchmarks.append(f"📂 *{seg_name.upper()}*\n• Erro na requisição (dados indisponíveis no momento).")
+
+    return "\n\n".join(benchmarks)
+
+
+def fetch_tiktok_trends():
+    endpoint = "https://ads.tiktok.com/business_api/v1/creative/trend/hashtag/list"
+    params = {"country_code": "BR", "page": 1, "limit": 6, "period": 1}
+    headers = {
+        "User-Agent": REQUEST_HEADERS["User-Agent"],
+        "Referer": "https://ads.tiktok.com/business/creativecenter/inspiration/popular/hashtag/pc/en"
+    }
+    trending = []
+    try:
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            items = data.get("data", {}).get("list", [])
+            for item in items[:5]:
+                name = item.get("hashtag_name", "")
+                views = item.get("view_count", "")
+                trending.append(f"#{name} (~{views} views)")
+    except Exception as e:
+        print(f"[Aviso] Falha TikTok CC: {e}")
+
+    direct_url = "https://ads.tiktok.com/business/creativecenter/inspiration/popular/hashtag/pc/en?countryCode=BR"
+    if trending:
+        return "\n".join([f"• {t}" for t in trending]) + f"\n🔗 [Auditar TikTok Creative Center]({direct_url})"
+    return f"• Erro na requisição (dados indisponíveis no momento).\n🔗 [Auditar TikTok Creative Center Manualmente]({direct_url})"
+
+
+def fetch_top_music():
+    try:
+        resp = requests.get(GLOBAL_MUSIC_FEED, headers=REQUEST_HEADERS, timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            results = data.get("feed", {}).get("results", [])
+            tracks = []
+            for idx, item in enumerate(results[:10], start=1):
+                name = item.get("name", "Faixa")
+                artist = item.get("artistName", "Artista")
+                url = item.get("url", "")
+                tracks.append(f"{idx}. {name} — {artist} [Ouvir]({url})")
+            if tracks:
+                return "\n".join(tracks)
+    except Exception as e:
+        print(f"[Aviso] Falha Apple Music: {e}")
+
+    return "• Erro na requisição (dados indisponíveis no momento)."
+
+
+def fetch_upcoming_events():
+    hoje = datetime.date.today()
+    eventos_proximos = []
+
+    for ev in CULTURAL_EVENTS_MASTER:
+        mes, dia_ini, nome, escopo, cat, desc = ev
+        ano_ev = hoje.year
+        try:
+            data_ev = datetime.date(ano_ev, mes, dia_ini)
+        except ValueError:
+            data_ev = datetime.date(ano_ev, mes, 28)
+
+        if data_ev < hoje:
+            try:
+                data_ev = datetime.date(ano_ev + 1, mes, dia_ini)
+            except ValueError:
+                data_ev = datetime.date(ano_ev + 1, mes, 28)
+
+        dias = (data_ev - hoje).days
+        if 0 <= dias <= 31:
+            tempo = "acontecendo nesta semana!" if dias <= 7 else f"em ~{dias} dias"
+            bandeira = "🇧🇷 BRASIL" if escopo == "Brasil" else "🌐 GLOBAL"
+            eventos_proximos.append(
+                f"• [{bandeira} · {cat.upper()}] *{nome}* ({tempo} · ~{data_ev.strftime('%d/%m')}): {desc}"
+            )
+
+    return "\n".join(eventos_proximos) if eventos_proximos else "• Nenhum megaevento cultural previsto para as próximas 4 semanas."
+
+
+# ==============================================================================
+# 3. PROMPT DE SISTEMA
+# ==============================================================================
+RECIBO_SYSTEM_PROMPT = """
+Você é o Analista-Chefe de Inteligência, Cool Hunting e Diretor Editorial de Liana Oliveira (@lianavoliveira) e da marca recibo (@userecibo).
+
+Liana exige precisão factual rigorosa, sofisticação editorial e ZERO TOLERÂNCIA A ALUCINAÇÕES OU DADOS INVENTADOS.
+
+REGRAS INEGOCIÁVEIS DE INTEGRIDADE:
+1. SE UMA SEÇÃO CONTIVER 'Erro na requisição (dados indisponíveis no momento)', NÃO INVENTE NADA. Escreva estritamente '• Erro na requisição' para aquela seção ou subcategoria.
+2. É TERMINANTEMENTE PROIBIDO inventar notícias, dados de bilheteria, lançamentos, músicas ou nomes que não estejam nos dados brutos fornecidos.
+3. PROIBIDO URLs CRUAS OU CÓDIGO SOLTO. Todos os links devem ser hiperlinks Markdown limpos e curtos: [Nome do Veículo](URL) ou [Ver no Reddit](URL).
+4. LINGUAGEM & TOM: Português do Brasil afiado, sarcástico, inteligente, sem clichês corporativos, autoajuda ou fórmulas vazias ("X não é sobre Y, é sobre Z"). Seja crua e direta.
+
+ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
+🧾 *RADAR RECIBO · COOL HUNTING DIÁRIO*
+
+🔥 *1. GOOGLE TRENDS BRASIL (ESTRUTURADO & SEGMENTADO)*
+*TOP 3 GERAL (TODAS AS CATEGORIAS):*
+(Itens reais apurados com resumo conciso e link limpo [Ver no Trends](URL). Se contiver erro, apenas relate '• Erro na requisição'.)
+
+*TENDÊNCIAS POR CATEGORIA:*
+• *Tecnologia:* [Destaque real com link ou Erro na requisição]
+• *Compras & E-commerce:* [Destaque real com link ou Erro na requisição]
+• *Moda e Beleza:* [Destaque real com link ou Erro na requisição]
+• *Hobbies e Entretenimento:* [Destaque real com link ou Erro na requisição]
+
+🌐 *2. VANGUARDA CULTURAL, ARTE, ARQUITETURA & DESIGN*
+(Síntese dos tópicos reais de Artsy, Artnet, Frieze, Colossal, ArchDaily, Dezeen, Vogue, etc., com hiperlinks no nome da fonte. Se falhar, escreva '• Erro na requisição'.)
+
+🎬 *3. CINEMA & CRÍTICA (MAINSTREAM VS. FORA DO RADAR)*
+- *Bilheterias:* [Panorama real do Box Office Mojo e Filme B com links ou Erro na requisição]
+- *Radar Letterboxd & Culto:* [Filmes em alta na comunidade cinéfila com foco em atmosfera/figurino com links ou Erro na requisição]
+
+🔮 *4. LABORATÓRIO DE MODA · PREVISÃO & STREETWEAR (REDDIT)*
+• *r/fashionforecast:* [Previsão de silhuetas, revivals de épocas ou ciclos têxteis apurados com link ou Erro na requisição]
+• *r/streetwear:* [Novas proporções de corte, sobreposições ou marcas independentes com link ou Erro na requisição]
+
+👽 *5. SUBTERRÂNEO DO REDDIT & FEBRE EDITORIAL*
+- *r/BuyItForLife & Design:* [Frustrações reais com produtos descartáveis ou soluções visuais com link ou Erro na requisição]
+- *Febre Editorial:* [Livros mais vendidos ou pauta da Amazon BR / PublishNews com link ou Erro na requisição]
+
+📊 *6. BENCHMARKING DE VIRAIS POR SEGMENTO*
+• *Brechó & Curadoria:* [Síntese factual com link ou Erro na requisição]
+• *Garimpo Têxtil:* [Síntese factual com link ou Erro na requisição]
+• *Maquiagem & Skincare:* [Síntese factual com link ou Erro na requisição]
+• *Marcas de Moda & Varejo:* [Síntese factual com link ou Erro na requisição]
+
+📱 *7. TIKTOK CREATIVE CENTER BRASIL*
+[Hashtags reais com volume apurado e link para auditar ou Erro na requisição]
+
+🎧 *8. TOP 10 GLOBAL · MÚSICAS & ARTISTAS*
+(Ranking oficial em tempo real da Apple Music Charts ou Erro na requisição)
+
+🗓️ *9. RADAR DE EVENTOS & CALENDÁRIO CULTURAL (PRÓXIMAS 4 SEMANAS)*
+(Contagem regressiva factual de SPFW, Met Gala, Cannes, CASACOR, Bienais, etc., no horizonte de 30 dias)
+
+⚡ *10. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
+(3 ganchos viscerais e opinativos para Stories e Reels de Liana Oliveira conectando fatos apurados de hoje ao manifesto anti-fast fashion e materialismo espiritualizado da recibo.)
+"""
+
+
+# ==============================================================================
+# 4. GERAÇÃO VIA SDK OFICIAL GOOGLE-GENAI
+# ==============================================================================
+def generate_briefing(raw_data: dict) -> str:
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError("Variável de ambiente GEMINI_API_KEY não foi configurada!")
+
+    client = genai.Client(api_key=api_key)
+
+    models_to_try = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+    ]
+
+    user_prompt = f"""
+Aqui estão os dados reais apurados nesta manhã:
+
+[DADOS GOOGLE TRENDS SEGMENTADOS]
+{raw_data['trends']}
+
+[VANGUARDA CULTURAL, ARTE, ARQUITETURA & DESIGN]
+{raw_data['culture']}
+
+[CINEMA, BILHETERIAS & RADAR LETTERBOXD]
+{raw_data['cinema']}
+
+[LABORATÓRIO DE MODA: R/FASHIONFORECAST & R/STREETWEAR]
+{raw_data['fashion_streetwear']}
+
+[SUBTERRÂNEO DO REDDIT & MERCADO EDITORIAL]
+{raw_data['reddit_books']}
+
+[BENCHMARKING DE VIRAIS NOS 4 TERRITÓRIOS: BRECHÓ, GARIMPO, MAKE, MODA]
+{raw_data['benchmarks']}
+
+[TIKTOK CREATIVE CENTER BRASIL]
+{raw_data['tiktok']}
+
+[TOP 10 MÚSICAS GLOBAIS]
+{raw_data['music']}
+
+[RADAR DE EVENTOS NACIONAIS E INTERNACIONAIS (PRÓXIMOS 31 DIAS)]
+{raw_data['events']}
+
+LEMBRE-SE: NÃO INVENTE DADOS. Se uma seção tiver 'Erro na requisição (dados indisponíveis no momento)', imprima exatamente '• Erro na requisição'. Não use URLs soltas.
+"""
+
+    last_error = None
+    for model_name in models_to_try:
+        print(f"Tentando gerar briefing com o modelo: {model_name}...")
+        try:
+            config = types.GenerateContentConfig(
+                system_instruction=RECIBO_SYSTEM_PROMPT,
+                temperature=0.3,
+            )
+            response = client.models.generate_content(
+                model=model_name,
+                contents=user_prompt,
+                config=config,
+            )
+            if response and response.text:
+                print(f"Sucesso com o modelo {model_name}!")
+                return response.text
+        except Exception as e:
+            last_error = e
+            err_str = str(e).lower()
+            print(f"[Aviso] Falha no modelo {model_name}: {e}")
+            if "resource_exhausted" in err_str or "429" in err_str:
+                time.sleep(2)
+                continue
+            time.sleep(1)
+
+    raise RuntimeError(f"Todos os modelos da lista falharam. Último erro: {last_error}")
+
+
+# ==============================================================================
+# 5. ENVIO SEGURO PARA O TELEGRAM
+# ==============================================================================
+def send_telegram_message(message: str):
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+
+    if not token or not chat_id:
+        raise ValueError("Variáveis TELEGRAM_BOT_TOKEN ou TELEGRAM_CHAT_ID ausentes!")
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    max_len = 3900
+
+    chunks = []
+    if len(message) <= max_len:
+        chunks.append(message)
+    else:
+        current_chunk = ""
+        paragraphs = message.split("\n\n")
+        for p in paragraphs:
+            if len(current_chunk) + len(p) + 2 > max_len:
+                if current_chunk:
+                    chunks.append(current_chunk.strip())
+                current_chunk = p + "\n\n"
+            else:
+                current_chunk += p + "\n\n"
+        if current_chunk.strip():
+            chunks.append(current_chunk.strip())
+
+    for idx, chunk in enumerate(chunks, start=1):
+        payload = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "parse_mode": "Markdown",
+            "disable_web_page_preview": True,
+        }
+        resp = requests.post(url, json=payload, timeout=12)
+        if resp.status_code != 200:
+            payload.pop("parse_mode", None)
+            resp = requests.post(url, json=payload, timeout=12)
+
+        if resp.status_code == 200:
+            print(f"Parte {idx}/{len(chunks)} entregue no Telegram com sucesso.")
+        else:
+            print(f"Erro ao entregar parte {idx}: {resp.text}")
+
+
+# ==============================================================================
+# 6. EXECUÇÃO
+# ==============================================================================
+if __name__ == "__main__":
+    print("Iniciando varredura e inteligência de fontes abertas...")
+    raw_data = {
+        "trends": fetch_google_trends(),
+        "culture": fetch_culture_feeds(),
+        "cinema": fetch_cinema_and_critics(),
+        "fashion_streetwear": fetch_fashion_and_streetwear(),
+        "reddit_books": fetch_reddit_and_books(),
+        "benchmarks": fetch_segment_benchmarks(),
+        "tiktok": fetch_tiktok_trends(),
+        "music": fetch_top_music(),
+        "events": fetch_upcoming_events(),
+    }
+
+    print("Sintetizando inteligência editorial via Gemini API...")
+    report = generate_briefing(raw_data)
+
+    print("Disparando Daily Briefing para o Telegram...")
+    send_telegram_message(report)
+    print("Pipeline concluído com sucesso!")
