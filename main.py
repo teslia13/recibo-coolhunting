@@ -6,7 +6,7 @@ import requests
 import google.generativeai as genai
 
 # ==============================================================================
-# 1. COLETA DE DADOS: O VIRAL (BRASIL) & O NICHADO (ESTRANGEIRO / VANGUARDA)
+# 1. FONTES: GOOGLE TRENDS NOTURNO, META ADS, CINEMA, LIVROS & CULTURA
 # ==============================================================================
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
 
@@ -15,17 +15,19 @@ GLOBAL_CULTURE_FEEDS = {
     "Hypebeast": "https://hypebeast.com/feed",
     "Vogue Global": "https://www.vogue.com/feed/rss",
     "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
-    "It's Nice That": "https://www.itsnicethat.com/articles.atom",
-    "Dezeen": "https://www.dezeen.com/feed/",
     "The New Yorker": "https://www.newyorker.com/feed/culture",
 }
 
-NICHE_RADAR_QUERIES = [
-    "WGSN trend forecast",
-    "Business of Fashion",
-    "brecho vintage garimpo",
-    "moda circular sustentabilidade tecido",
-    "estetica brat anti-design",
+# Rastreamento específico de Cinema (festivais, bilheterias) e Literatura (Amazon/PublishNews)
+CULTURAL_RADAR_QUERIES = [
+    # Cinema & Lançamentos
+    "bilheteria cinema brasil lançamentos",
+    "festival de cinema cannes veneza mostra",
+    # Mercado Editorial & Livros
+    "livros mais vendidos brasil amazon publishnews",
+    "mercado editorial literatura lançamento",
+    # Sinais Comerciais Meta
+    "brechó vintage anúncios Instagram",
 ]
 
 REQUEST_HEADERS = {
@@ -33,47 +35,30 @@ REQUEST_HEADERS = {
 }
 
 
-def fetch_viral_brazil():
-    """Coleta o que explodiu em buscas e virais populares no Brasil nas últimas 24h."""
-    virals = []
+def fetch_google_trends_last_12h():
+    """TOP 5 buscas do Google Brasil no recorte noturno (19h às 07h BRT)."""
+    trends = []
     try:
-        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
+        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=6)
         if resp.status_code == 200:
             root = ET.fromstring(resp.content)
-            for item in root.findall(".//item")[:8]:
+            for item in root.findall(".//item")[:5]:
                 title = item.find("title").text if item.find("title") is not None else ""
+                link = item.find("link").text if item.find("link") is not None else ""
                 approx_traffic = item.find("{https://trends.google.com/trending/rss}approx_traffic")
-                traffic_str = f" (~{approx_traffic.text} buscas)" if approx_traffic is not None else ""
+                traffic_str = f" (+{approx_traffic.text} buscas)" if approx_traffic is not None else ""
                 description = item.find("description").text if item.find("description") is not None else ""
                 clean_desc = description.split("<")[0][:120] if description else ""
-                virals.append(f"• {title}{traffic_str} — {clean_desc}")
+                trends.append(f"• {title}{traffic_str} | Resumo: {clean_desc} | Link: {link}")
     except Exception as e:
-        print(f"[Aviso] Falha ao coletar Google Trends: {e}")
-    return "\n".join(virals) if virals else "Sem dados do Google Trends hoje."
+        print(f"[Aviso] Falha Google Trends: {e}")
+    return "\n".join(trends) if trends else "Sem dados do Google Trends nas últimas 12h."
 
 
-def fetch_global_niche_feeds():
-    """Varre publicações de vanguarda internacionais de forma rápida e segura."""
-    niche_news = []
-    for source_name, url in GLOBAL_CULTURE_FEEDS.items():
-        try:
-            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
-            if resp.status_code == 200:
-                root = ET.fromstring(resp.content)
-                items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
-                for item in items[:2]:
-                    title_elem = item.find("title") or item.find("{http://www.w3.org/2005/Atom}title")
-                    if title_elem is not None and title_elem.text:
-                        niche_news.append(f"[{source_name}] {title_elem.text.strip()}")
-        except Exception as e:
-            print(f"[Aviso] Ignorando feed lento ou inacessível ({source_name}): {e}")
-    return "\n".join(niche_news) if niche_news else "Sem notícias internacionais hoje."
-
-
-def fetch_micro_trend_signals():
-    """Coleta sinais do ecossistema de moda circular e tendências na web aberta."""
+def fetch_cultural_radar():
+    """Coleta dados de bilheteria/cinema e livros mais vendidos."""
     signals = []
-    for query in NICHE_RADAR_QUERIES:
+    for query in CULTURAL_RADAR_QUERIES:
         try:
             url = f"https://news.google.com/rss/search?q={query}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
             resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
@@ -81,43 +66,78 @@ def fetch_micro_trend_signals():
                 root = ET.fromstring(resp.content)
                 for item in root.findall(".//item")[:2]:
                     title = item.find("title").text if item.find("title") is not None else ""
-                    if title:
-                        signals.append(f"[{query}] {title.strip()}")
+                    link = item.find("link").text if item.find("link") is not None else ""
+                    if title and link:
+                        signals.append(f"[{query}] {title.strip()} | Link: {link.strip()}")
         except Exception as e:
             print(f"[Aviso] Falha ao coletar {query}: {e}")
-    return "\n".join(signals) if signals else "Sem sinais de micro-tendências hoje."
+    return "\n".join(signals) if signals else "Sem novidades de cinema/livros hoje."
+
+
+def fetch_global_niche_feeds():
+    """Varre publicações de vanguarda internacionais capturando link original."""
+    niche_news = []
+    for source_name, url in GLOBAL_CULTURE_FEEDS.items():
+        try:
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
+            if resp.status_code == 200:
+                root = ET.fromstring(resp.content)
+                items = root.findall(".//item")
+                if items:
+                    for item in items[:2]:
+                        t = item.find("title")
+                        l = item.find("link")
+                        if t is not None and t.text and l is not None and l.text:
+                            niche_news.append(f"[{source_name}] {t.text.strip()} | Link: {l.text.strip()}")
+                else:
+                    atom_entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                    for entry in atom_entries[:2]:
+                        t = entry.find("{http://www.w3.org/2005/Atom}title")
+                        l_elem = entry.find("{http://www.w3.org/2005/Atom}link")
+                        href = l_elem.attrib.get("href", "") if l_elem is not None else ""
+                        if t is not None and t.text and href:
+                            niche_news.append(f"[{source_name}] {t.text.strip()} | Link: {href.strip()}")
+        except Exception as e:
+            print(f"[Aviso] Ignorando feed lento ({source_name}): {e}")
+    return "\n".join(niche_news) if niche_news else "Sem notícias internacionais hoje."
 
 
 # ==============================================================================
-# 2. PROMPT EDITORIAL: O VIRAL VS. O NICHADO (TOTALMENTE EM PT-BR)
+# 2. PROMPT EDITORIAL: GOOGLE NOTURNO + CINEMA + LIVROS + ÁUDIO BIZARRO
 # ==============================================================================
 RECIBO_SYSTEM_PROMPT = """
 Você é o Analista-Chefe de Inteligência e Cool Hunting de Liana Oliveira (@lianavoliveira) e da marca recibo (@userecibo).
 
-Liana é a curadora, diretora criativa e a voz autêntica da marca. Ela NÃO quer que você escreva roteiros, posts prontos, cópias mastigadas ou carrosséis. A originalidade, a acidez, as conexões de cinema/literatura e a estética vêm 100% dela.
-
-O SEU PAPEL É APENAS ENTREGAR OS FATOS BRUTOS DIVIDIDOS EM DOIS EIXOS ESTRATÉGICOS:
-1. O QUE ESTÁ VIRALIZANDO / VIRALIZADO: Assuntos em explosão de massa no Brasil para Liana surfar na onda (Stories de opinião, cortes rápidos, pitacos).
-2. O QUE ESTÁ NICHADO / SUBTERRÂNEO: Tendências emergentes, ensaios e manchetes do circuito internacional (Dazed, Vogue, New Yorker, Dezeen, Hypebeast, etc.) para Liana ser a porta-voz pioneira antes de virar moda óbvia no Brasil.
-
-REGRAS DE OURO:
-- IDIOMA: Toda a resposta DEVE ser entregue estritamente em PORTUGUÊS DO BRASIL fluente, natural e afiado. Mesmo que a manchete ou sinal venha em inglês de veículos estrangeiros, traduza o fato e explique seu significado em português.
-- TOM: Sem jargão corporativo, sem emojis festivos em excesso, sem clichês de publicidade.
-- OBJETIVIDADE: Entregue apenas o fato real apurado e 3 fagulhas/ganchos curtos no final.
+Liana é a curadora, diretora criativa, cinéfila e leitora crítica. Ela não quer roteirinhos infantis ou carrosséis mastigados. Ela quer fatos brutos com links diretos para ler na íntegra e exercer seu olhar autoral nos Stories e Reels.
 
 ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 🧾 *RADAR RECIBO · COOL HUNTING DIÁRIO*
 
-🌊 *1. O QUE ESTÁ VIRAL / VIRALIZADO (SURFAR NA ONDA)*
-(Destaque 2 ou 3 assuntos que explodiram em buscas/discussões no Brasil hoje. Cite o fato real, volume de busca e a polêmica popular por trás.)
+🔥 *1. TOP 5 GOOGLE TRENDS BRASIL (JANELA NOTURNA 19H-07H)*
+(Os 5 assuntos mais buscados e comentados da noite/madrugada no Brasil. Mostre o termo, volume aproximado, por que explodiu e link.)
+- *1. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
+- *2. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
+- *3. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
+- *4. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
+- *5. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
 
-🔮 *2. O QUE AINDA É NICHO / SUBTERRÂNEO (SER A PORTA-VOZ)*
-(Destaque 2 ou 3 sinais apurados nas publicações estrangeiras de vanguarda — Vogue, New Yorker, Dazed, Dezeen, etc. Explique em português o que essa notícia/estética representa antes de virar massa no Brasil.)
+🎬 *2. TELA GRANDE · CINEMA, FESTIVAIS & BILHETERIAS*
+(Destaque 1 ou 2 novidades reais de estreias, festivais de cinema como Cannes/Veneza/Mostra ou arrecadação de bilheteria para Liana comentar a estética, o figurino ou a atmosfera.)
+- *Fato/Estreia:* [O filme, bilheteria ou notícia de cinema] 🔗 [Link da matéria]
 
-⚡ *3. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
-- *Faísca 1 (Em cima do Viral):* [Uma pergunta ou provocação de 1 linha para surfar na onda do assunto mais falado de hoje com acidez]
-- *Faísca 2 (Em cima do Nicho):* [Uma provocação de 1 linha introduzindo o conceito internacional que quase ninguém viu ainda no Brasil]
-- *Faísca 3 (Qualidade/Materialismo):* [Uma observação curta conectando o comportamento de consumo atual ao valor do que dura]
+📚 *3. FEBRE EDITORIAL · LIVROS & MERCADO (AMAZON / PUBLISHNEWS)*
+(O que está em alta no mercado editorial brasileiro ou no ranking de mais vendidos. Pode ser literatura contemporânea densa ou a autoajuda corporativa rasa do momento para Liana ironizar.)
+- *Destaque Literário:* [Título / Fenômeno de vendas] 🔗 [Link da fonte]
+
+📢 *4. RADAR META & O ÁUDIO BIZARRO DO MOMENTO*
+- *Anúncios no Instagram:* [O que as marcas de moda/brechó estão impulsionando na Meta Ad Library]
+  🔗 [Auditar Biblioteca de Anúncios ao Vivo](https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=BR&q=brecho%20vintage%20curadoria)
+- *O Áudio Bizarro em Alta (Para Detonar):* [Aponte qual formato de áudio/música tosca está saturando os Reels hoje e o motivo pelo qual as Madres devem rir ou passar longe]
+
+⚡ *5. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
+- *Faísca 1 (Em cima do Viral Noturno):* [Provocação de 1 linha sobre a polêmica das buscas]
+- *Faísca 2 (Cinema / Literatura):* [Pergunta afiada conectando o filme ou livro do dia ao comportamento de consumo/estética]
+- *Faísca 3 (Crítica Cultural/Recibo):* [Observação ácida de 1 linha ligando o absurdo do dia ao valor da roupa que dura]
 """
 
 
@@ -138,18 +158,18 @@ def generate_briefing(raw_data: dict) -> str:
     ]
 
     user_prompt = f"""
-Aqui estão os fatos brutos rastreados nesta manhã:
+Aqui estão os dados brutos e notícias apuradas nesta manhã:
 
-[DADOS DE ALTA VIRALIZAÇÃO NO BRASIL (GOOGLE TRENDS 24H)]
-{raw_data['virals_br']}
+[TOP 5 BUSCAS GOOGLE BRASIL (19H-07H COM LINKS)]
+{raw_data['trends_12h']}
 
-[FONTES INTERNACIONAIS DE VANGUARDA E CULTURA VISUAL (RSS ESTRANGEIROS)]
+[CINEMA, BILHETERIAS, FESTIVAIS, LIVROS MAIS VENDIDOS E ANÚNCIOS]
+{raw_data['cultural_radar']}
+
+[FONTES EDITORIAIS INTERNACIONAIS (COM LINKS ORIGINAIS)]
 {raw_data['global_feeds']}
 
-[MICRO-TENDÊNCIAS, RELATÓRIOS E SINAIS DE NICHO]
-{raw_data['niche_signals']}
-
-Traduza e processe tudo para Português do Brasil. Estruture o relatório separando claramente o que é onda viral para surfar e o que é nicho internacional para antecipar como porta-voz.
+Gere o relatório em Português do Brasil seguindo a estrutura com Cinema, Livros, o Top 5 Noturno e o Áudio Bizarro para criticar, sempre anexando os links originais.
 """
 
     last_error = None
@@ -214,14 +234,14 @@ def send_telegram_message(message: str):
 # 5. EXECUÇÃO
 # ==============================================================================
 if __name__ == "__main__":
-    print("Coletando virais do Brasil e sinais de nicho globais...")
+    print("Coletando Top 5 noturno, cinema, livros e feeds internacionais...")
     collected_data = {
-        "virals_br": fetch_viral_brazil(),
+        "trends_12h": fetch_google_trends_last_12h(),
+        "cultural_radar": fetch_cultural_radar(),
         "global_feeds": fetch_global_niche_feeds(),
-        "niche_signals": fetch_micro_trend_signals(),
     }
 
-    print("Processando inteligência e tradução para PT-BR...")
+    print("Processando inteligência editorial...")
     report = generate_briefing(collected_data)
 
     print("Disparando para o Telegram...")
