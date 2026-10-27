@@ -22,7 +22,8 @@ jobs:
       - name: Instalar dependências
         run: |
           python -m pip install --upgrade pip
-          pip install google-generativeai requests
+          pip uninstall -y google-generativeai google-genai || true
+          pip install --no-cache-dir -r requirements.txt
 
       - name: Executar Pipeline de Cool Hunting
         env:
