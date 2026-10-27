@@ -65,7 +65,6 @@ def fetch_google_trends_segmented():
     """Coleta o Top 3 Geral e categorias com URLs limpas de busca no Google Trends."""
     data_out = {"geral_top3": [], "categorias": {}}
     
-    # 1. Top 3 Geral (cria link de pesquisa direta no Trends)
     try:
         resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
         if resp.status_code == 200:
@@ -81,7 +80,6 @@ def fetch_google_trends_segmented():
     except Exception as e:
         print(f"[Aviso] Trends Geral: {e}")
 
-    # 2. Top 5 por Categorias
     for cat_name, query in TRENDS_CATEGORIES.items():
         data_out["categorias"][cat_name] = []
         try:
@@ -259,7 +257,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==============================================================================
-# 4. GERAÇÃO INTELIGENTE COM ROTAÇÃO DE MODELOS
+# 4. GERAÇÃO COM MODELOS ATUALIZADOS
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
@@ -269,11 +267,11 @@ def generate_briefing(raw_data: dict) -> str:
     genai.configure(api_key=api_key)
 
     models_to_try = [
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash",
-        "gemini-flash-latest",
-        "gemini-3.7-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
         "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-flash-latest",
     ]
 
     user_prompt = f"""
@@ -346,7 +344,7 @@ def send_telegram_message(message: str):
             "chat_id": chat_id,
             "text": chunk,
             "parse_mode": "Markdown",
-            "disable_web_page_preview": True,  # Remove cards gigantes de preview para não poluir
+            "disable_web_page_preview": True,
         }
         resp = requests.post(url, json=payload, timeout=10)
         if resp.status_code != 200:
