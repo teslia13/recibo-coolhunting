@@ -5,9 +5,7 @@ import datetime
 import urllib.parse
 import xml.etree.ElementTree as ET
 import requests
-from google import genai
-from google.genai import types
-
+import google.generativeai as genai
 # ==============================================================================
 # 1. MAPEAMENTO DE FONTES & CONFIGURAÇÕES GLOBAIS
 # ==============================================================================
