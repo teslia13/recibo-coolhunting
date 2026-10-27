@@ -16,7 +16,7 @@ REQUEST_HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "python:recibo.coolhunting.bot:v3.5 (by /u/recibo_curadoria)"
+    "User-Agent": "python:recibo.coolhunting.bot:v3.6 (by /u/recibo_curadoria)"
 }
 
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
@@ -466,7 +466,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==============================================================================
-# 4. GERAÇÃO INTELIGENTE (GOOGLE-GENAI COM MODELOS VIGENTES)
+# 4. GERAÇÃO INTELIGENTE (MODELOS VIGENTES)
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
@@ -475,9 +475,10 @@ def generate_briefing(raw_data: dict) -> str:
 
     client = genai.Client(api_key=api_key)
 
+    # Modelos activos recomendados pela Google API
     models_to_try = [
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
     ]
 
     user_prompt = f"""
