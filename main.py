@@ -5,7 +5,8 @@ import datetime
 import urllib.parse
 import xml.etree.ElementTree as ET
 import requests
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 # ==============================================================================
 # 1. MAPEAMENTO DE FONTES & CONFIGURAÇÕES GLOBAIS
@@ -15,7 +16,7 @@ REQUEST_HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "python:recibo.coolhunting.bot:v3.2 (by /u/recibo_curadoria)"
+    "User-Agent": "python:recibo.coolhunting.bot:v3.5 (by /u/recibo_curadoria)"
 }
 
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
@@ -28,18 +29,22 @@ TRENDS_CATEGORIES = {
 }
 
 CULTURE_FEEDS = {
+    # Arte Contemporânea & Mercado
     "Artsy": "https://www.artsy.net/rss/news",
     "Artnet News": "https://news.artnet.com/feed",
     "Frieze": "https://www.frieze.com/rss.xml",
     "Colossal": "https://www.thisiscolossal.com/feed/",
     "The Art Story": "https://www.theartstory.org/blog/feed",
+    # Arquitetura & Design
     "ArchDaily": "https://www.archdaily.com/feed",
     "Dezeen": "https://www.dezeen.com/feed/",
     "Designboom": "https://designboom.com/weblog/rss.php",
     "It's Nice That": "https://www.itsnicethat.com/articles.atom",
+    # Moda de Vanguarda & Imagem
     "Vogue Global": "https://www.vogue.com/feed/rss",
     "Dazed Digital": "https://www.dazeddigital.com/rss",
     "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
+    # Ensaios & Literatura
     "The New Yorker": "https://www.newyorker.com/feed/culture",
     "The Paris Review": "https://www.theparisreview.org/blog/feed",
 }
@@ -70,7 +75,7 @@ OTHER_REDDIT_SUBS = {
 
 CULTURAL_EVENTS_MASTER = [
     (1, 15, "Paris Men's & Haute Couture", "Global", "Moda", "Alta costura de inverno e silhuetas masculinas."),
-    (1, 25, "Festival de Sundance", "Global", "Cinema", "Cinema indie americano e revelações autorais."),
+    (1, 25, "Festival de Sundance", "Global", "Cinema", "Cinema independente e revelações autorais."),
     (2, 5, "Festival de Berlim (Berlinale)", "Global", "Cinema", "Cinema autoral e júri de vanguarda."),
     (2, 10, "New York Fashion Week (FW)", "Global", "Moda", "Prêt-à-porter comercial e novas marcas."),
     (2, 18, "London Fashion Week (FW)", "Global", "Moda", "Vanguarda britânica e alfaiataria jovem."),
@@ -114,7 +119,7 @@ GLOBAL_MUSIC_FEED = "https://rss.applemarketingtools.com/api/v2/us/music/most-pl
 
 
 # ==============================================================================
-# 2. FUNÇÕES DE RECOLHA FACTUAL
+# 2. FUNÇÕES DE RECOLHA FACTUAL (ANTI-ALUCINAÇÃO)
 # ==============================================================================
 def safe_parse_xml(content: bytes):
     try:
@@ -461,19 +466,19 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==============================================================================
-# 4. GERAÇÃO INTELIGENTE (GOOGLE.GENERATIVEAI ESTÁVEL)
+# 4. GERAÇÃO INTELIGENTE (GOOGLE-GENAI COM MODELOS VIGENTES)
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Variável de ambiente GEMINI_API_KEY não foi configurada!")
 
-    genai.configure(api_key=api_key)
+    client = genai.Client(api_key=api_key)
 
+    # Modelos ativos e vigentes da API
     models_to_try = [
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
     ]
 
     user_prompt = f"""
@@ -513,13 +518,13 @@ LEMBRE-SE: NÃO INVENTE DADOS. Se uma seção tiver 'Erro na requisição (dados
     for model_name in models_to_try:
         print(f"Tentando gerar briefing com o modelo: {model_name}...")
         try:
-            model = genai.GenerativeModel(
-                model_name=model_name,
+            config = types.GenerateContentConfig(
                 system_instruction=RECIBO_SYSTEM_PROMPT,
             )
-            response = model.generate_content(
-                user_prompt,
-                generation_config={"temperature": 0.3}
+            response = client.models.generate_content(
+                model=model_name,
+                contents=user_prompt,
+                config=config,
             )
             if response and response.text:
                 print(f"Sucesso com o modelo {model_name}!")
@@ -537,7 +542,7 @@ LEMBRE-SE: NÃO INVENTE DADOS. Se uma seção tiver 'Erro na requisição (dados
 
 
 # ==============================================================================
-# 5. ENVIO SEGURO PARA O TELEGRAM
+# 5. ENVIO SEGURO PARA O TELEGRAM (CHUNKING)
 # ==============================================================================
 def send_telegram_message(message: str):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -550,59 +555,4 @@ def send_telegram_message(message: str):
     max_len = 3900
 
     chunks = []
-    if len(message) <= max_len:
-        chunks.append(message)
-    else:
-        current_chunk = ""
-        paragraphs = message.split("\n\n")
-        for p in paragraphs:
-            if len(current_chunk) + len(p) + 2 > max_len:
-                if current_chunk:
-                    chunks.append(current_chunk.strip())
-                current_chunk = p + "\n\n"
-            else:
-                current_chunk += p + "\n\n"
-        if current_chunk.strip():
-            chunks.append(current_chunk.strip())
-
-    for idx, chunk in enumerate(chunks, start=1):
-        payload = {
-            "chat_id": chat_id,
-            "text": chunk,
-            "parse_mode": "Markdown",
-            "disable_web_page_preview": True,
-        }
-        resp = requests.post(url, json=payload, timeout=12)
-        if resp.status_code != 200:
-            payload.pop("parse_mode", None)
-            resp = requests.post(url, json=payload, timeout=12)
-
-        if resp.status_code == 200:
-            print(f"Parte {idx}/{len(chunks)} entregue no Telegram com sucesso.")
-        else:
-            print(f"Erro ao entregar parte {idx}: {resp.text}")
-
-
-# ==============================================================================
-# 6. EXECUÇÃO
-# ==============================================================================
-if __name__ == "__main__":
-    print("Iniciando varredura e inteligência de fontes abertas...")
-    raw_data = {
-        "trends": fetch_google_trends(),
-        "culture": fetch_culture_feeds(),
-        "cinema": fetch_cinema_and_critics(),
-        "fashion_streetwear": fetch_fashion_and_streetwear(),
-        "reddit_books": fetch_reddit_and_books(),
-        "benchmarks": fetch_segment_benchmarks(),
-        "tiktok": fetch_tiktok_trends(),
-        "music": fetch_top_music(),
-        "events": fetch_upcoming_events(),
-    }
-
-    print("Sintetizando inteligência editorial via Gemini API...")
-    report = generate_briefing(raw_data)
-
-    print("Disparando Daily Briefing para o Telegram...")
-    send_telegram_message(report)
-    print("Pipeline concluído com sucesso!")
+    if len(message)
