@@ -5,8 +5,7 @@ import datetime
 import urllib.parse
 import xml.etree.ElementTree as ET
 import requests
-from google import genai
-from google.genai import types
+import google.generativeai as genai
 
 # ==============================================================================
 # 1. MAPEAMENTO DE FONTES & CONFIGURAÇÕES GLOBAIS
@@ -16,7 +15,7 @@ REQUEST_HEADERS = {
 }
 
 REDDIT_HEADERS = {
-    "User-Agent": "python:recibo.coolhunting.bot:v3.1 (by /u/recibo_curadoria)"
+    "User-Agent": "python:recibo.coolhunting.bot:v3.2 (by /u/recibo_curadoria)"
 }
 
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
@@ -71,7 +70,7 @@ OTHER_REDDIT_SUBS = {
 
 CULTURAL_EVENTS_MASTER = [
     (1, 15, "Paris Men's & Haute Couture", "Global", "Moda", "Alta costura de inverno e silhuetas masculinas."),
-    (1, 25, "Festival de Sundance", "Global", "Cinema", "Cinema independente e revelações autorais."),
+    (1, 25, "Festival de Sundance", "Global", "Cinema", "Cinema indie americano e revelações autorais."),
     (2, 5, "Festival de Berlim (Berlinale)", "Global", "Cinema", "Cinema autoral e júri de vanguarda."),
     (2, 10, "New York Fashion Week (FW)", "Global", "Moda", "Prêt-à-porter comercial e novas marcas."),
     (2, 18, "London Fashion Week (FW)", "Global", "Moda", "Vanguarda britânica e alfaiataria jovem."),
@@ -462,14 +461,14 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==============================================================================
-# 4. GERAÇÃO VIA SDK OFICIAL GOOGLE-GENAI
+# 4. GERAÇÃO INTELIGENTE (GOOGLE.GENERATIVEAI ESTÁVEL)
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError("Variável de ambiente GEMINI_API_KEY não foi configurada!")
 
-    client = genai.Client(api_key=api_key)
+    genai.configure(api_key=api_key)
 
     models_to_try = [
         "gemini-2.5-flash",
@@ -514,14 +513,13 @@ LEMBRE-SE: NÃO INVENTE DADOS. Se uma seção tiver 'Erro na requisição (dados
     for model_name in models_to_try:
         print(f"Tentando gerar briefing com o modelo: {model_name}...")
         try:
-            config = types.GenerateContentConfig(
+            model = genai.GenerativeModel(
+                model_name=model_name,
                 system_instruction=RECIBO_SYSTEM_PROMPT,
-                temperature=0.3,
             )
-            response = client.models.generate_content(
-                model=model_name,
-                contents=user_prompt,
-                config=config,
+            response = model.generate_content(
+                user_prompt,
+                generation_config={"temperature": 0.3}
             )
             if response and response.text:
                 print(f"Sucesso com o modelo {model_name}!")
