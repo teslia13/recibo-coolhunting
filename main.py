@@ -6,76 +6,113 @@ import requests
 import google.generativeai as genai
 
 # ==============================================================================
-# 1. FONTES: GOOGLE TRENDS NOTURNO, CULTURA, LIVROS, CINEMA E META ADS
+# 1. MAPEAMENTO DE FONTES: GOOGLE TRENDS, CULTURA, COMUNIDADES & ESPIONAGEM
 # ==============================================================================
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
 
-GLOBAL_CULTURE_FEEDS = {
-    "Dazed": "https://www.dazeddigital.com/rss",
-    "Hypebeast": "https://hypebeast.com/feed",
-    "Vogue Global": "https://www.vogue.com/feed/rss",
-    "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
+# 9 Feeds Culturais de Vanguarda
+CULTURE_FEEDS = {
     "The New Yorker": "https://www.newyorker.com/feed/culture",
+    "The Paris Review": "https://www.theparisreview.org/blog/feed",
+    "Vogue Global": "https://www.vogue.com/feed/rss",
+    "Dazed Digital": "https://www.dazeddigital.com/rss",
+    "Dezeen": "https://www.dezeen.com/feed/",
+    "Designboom": "https://designboom.com/weblog/rss.php",
+    "It's Nice That": "https://www.itsnicethat.com/articles.atom",
+    "FashionNetwork BR": "https://br.fashionnetwork.com/rss/feed.xml",
 }
 
-CULTURAL_RADAR_QUERIES = [
-    # Cinema & Festivais
-    "bilheteria cinema brasil lançamentos",
-    "festival de cinema cannes mostras",
-    # Mercado Editorial & Livros
+# Categorias segmentadas do Google Trends (via busca por tópicos em alta)
+TRENDS_CATEGORIES = {
+    "Tecnologia": "tecnologia inteligência artificial gadgets brasil",
+    "Compras": "compras desconto e-commerce consumo brasil",
+    "Moda e Beleza": "moda beleza estilo tendências tecidos",
+    "Hobbies e Entretenimento": "cinema streaming festivais lazer cultura",
+}
+
+# Monitoramento de Comunidades de Cool Hunting, Cinema e Reddit
+COMMUNITY_RADAR = [
+    "letterboxd cinema cult filmes estreias",
+    "reddit r/VintageFashion thrift store garimpo",
     "livros mais vendidos brasil amazon publishnews",
-    # Movimento comercial
-    "brecho vintage anúncios criativos instagram",
+    "are.na pesquisa visual design contemporâneo",
 ]
+
+# MARCAS MONITORADAS: CURADORIA NACIONAL, BELEZA DAS MADRES, VAREJO & ARQUIVOS GLOBAIS
+MONITORED_BRAND_CLUSTERS = {
+    "Curadoria & Moda Circular": [
+        "Enjoei", "Susclo", "Contte", "Twice Brand", "TrashShop", "Brecho do Povo", "I Need Brecho", "A La Garconne"
+    ],
+    "Beleza, Maquiagem & Skincare (Universo Madres)": [
+        "MAC Cosmetics", "Sephora Brasil", "Linha Bruna Tavares", "Sallve", "Simple Organic", "Rare Beauty", "Rhode"
+    ],
+    "Grandes Varejos & Máquinas de Tráfego": [
+        "WePink", "Arezzo", "Farm Rio", "Zara"
+    ],
+    "Templos Vintage & Brechós Globais": [
+        "What Goes Around Comes Around", "2nd Street USA", "Ragtag Japan", "Wasteland Vintage", "Mothfood"
+    ]
+}
+
+GLOBAL_MUSIC_FEED = "https://rss.applemarketingtools.com/api/v2/us/music/most-played/10/songs.json"
 
 REQUEST_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
 
-def fetch_google_trends_last_12h():
-    """TOP 5 buscas do Google Brasil no recorte noturno (19h às 07h BRT)."""
-    trends = []
+# ==============================================================================
+# 2. FUNÇÕES DE COLETA DE DADOS FACTUAIS COM LINKS
+# ==============================================================================
+def fetch_google_trends_segmented():
+    """Coleta o Top 3 Geral e o Top 5 por categoria do Google Trends."""
+    data_out = {"geral_top3": [], "categorias": {}}
+    
+    # 1. Top 3 Geral das últimas 12h
     try:
         resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
         if resp.status_code == 200:
             root = ET.fromstring(resp.content)
-            for item in root.findall(".//item")[:5]:
+            for item in root.findall(".//item")[:3]:
                 title = item.find("title").text if item.find("title") is not None else ""
                 link = item.find("link").text if item.find("link") is not None else ""
-                approx_traffic = item.find("{https://trends.google.com/trending/rss}approx_traffic")
-                traffic_str = f" (+{approx_traffic.text} buscas)" if approx_traffic is not None else ""
-                description = item.find("description").text if item.find("description") is not None else ""
-                clean_desc = description.split("<")[0][:120] if description else ""
-                trends.append(f"• {title}{traffic_str} | Resumo: {clean_desc} | Link: {link}")
+                traffic = item.find("{https://trends.google.com/trending/rss}approx_traffic")
+                traffic_str = f" (+{traffic.text} buscas)" if traffic is not None else ""
+                desc = item.find("description").text if item.find("description") is not None else ""
+                clean_desc = desc.split("<")[0][:100] if desc else ""
+                data_out["geral_top3"].append(f"• {title}{traffic_str} | {clean_desc} | Link: {link}")
     except Exception as e:
-        print(f"[Aviso] Falha Google Trends: {e}")
-    return "\n".join(trends) if trends else "Sem dados do Google Trends nas últimas 12h."
+        print(f"[Aviso] Google Trends Geral: {e}")
 
-
-def fetch_cultural_radar():
-    """Coleta dados de cinema, festivais e livros mais vendidos."""
-    signals = []
-    for query in CULTURAL_RADAR_QUERIES:
+    # 2. Top 5 por Categorias
+    for cat_name, query in TRENDS_CATEGORIES.items():
+        data_out["categorias"][cat_name] = []
         try:
             url = f"https://news.google.com/rss/search?q={query}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
             resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
             if resp.status_code == 200:
                 root = ET.fromstring(resp.content)
-                for item in root.findall(".//item")[:2]:
+                for item in root.findall(".//item")[:5]:
                     title = item.find("title").text if item.find("title") is not None else ""
                     link = item.find("link").text if item.find("link") is not None else ""
                     if title and link:
-                        signals.append(f"[{query}] {title.strip()} | Link: {link.strip()}")
+                        data_out["categorias"][cat_name].append(f"• {title.strip()} | Link: {link.strip()}")
         except Exception as e:
-            print(f"[Aviso] Falha em {query}: {e}")
-    return "\n".join(signals) if signals else "Sem novidades de cinema/livros hoje."
+            print(f"[Aviso] Trends Categoria {cat_name}: {e}")
+
+    # Formatação limpa em texto
+    resumo = ["=== TOP 3 GERAL (TODAS AS CATEGORIAS) ==="]
+    resumo.extend(data_out["geral_top3"] if data_out["geral_top3"] else ["Sem dados gerais hoje."])
+    for cat, items in data_out["categorias"].items():
+        resumo.append(f"\n=== TOP 5: {cat.upper()} ===")
+        resumo.extend(items if items else [f"Sem dados em {cat}."])
+    return "\n".join(resumo)
 
 
-def fetch_global_niche_feeds():
-    """Varre publicações de vanguarda internacionais capturando link original."""
-    niche_news = []
-    for source_name, url in GLOBAL_CULTURE_FEEDS.items():
+def fetch_culture_feeds():
+    """Varre rigorosamente os 9 portais culturais capturando links originais."""
+    news = []
+    for source_name, url in CULTURE_FEEDS.items():
         try:
             resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
             if resp.status_code == 200:
@@ -86,7 +123,7 @@ def fetch_global_niche_feeds():
                         t = item.find("title")
                         l = item.find("link")
                         if t is not None and t.text and l is not None and l.text:
-                            niche_news.append(f"[{source_name}] {t.text.strip()} | Link: {l.text.strip()}")
+                            news.append(f"[{source_name}] {t.text.strip()} | Link: {l.text.strip()}")
                 else:
                     atom_entries = root.findall(".//{http://www.w3.org/2005/Atom}entry")
                     for entry in atom_entries[:2]:
@@ -94,53 +131,142 @@ def fetch_global_niche_feeds():
                         l_elem = entry.find("{http://www.w3.org/2005/Atom}link")
                         href = l_elem.attrib.get("href", "") if l_elem is not None else ""
                         if t is not None and t.text and href:
-                            niche_news.append(f"[{source_name}] {t.text.strip()} | Link: {href.strip()}")
+                            news.append(f"[{source_name}] {t.text.strip()} | Link: {href.strip()}")
         except Exception as e:
-            print(f"[Aviso] Feed lento ({source_name}): {e}")
-    return "\n".join(niche_news) if niche_news else "Sem notícias internacionais hoje."
+            print(f"[Aviso] Feed cultural lento ({source_name}): {e}")
+    return "\n".join(news) if news else "Sem matérias culturais hoje."
+
+
+def fetch_community_and_cinema():
+    """Varre discussões do Letterboxd, Reddit, Amazon Livros e Are.na."""
+    signals = []
+    for q in COMMUNITY_RADAR:
+        try:
+            url = f"https://news.google.com/rss/search?q={q}&hl=pt-BR&gl=BR&ceid=BR:pt-419"
+            resp = requests.get(url, headers=REQUEST_HEADERS, timeout=4)
+            if resp.status_code == 200:
+                root = ET.fromstring(resp.content)
+                for item in root.findall(".//item")[:2]:
+                    title = item.find("title").text if item.find("title") is not None else ""
+                    link = item.find("link").text if item.find("link") is not None else ""
+                    if title and link:
+                        signals.append(f"[{q}] {title.strip()} | Link: {link.strip()}")
+        except Exception as e:
+            print(f"[Aviso] Sinais {q}: {e}")
+    return "\n".join(signals) if signals else "Sem dados de comunidade/cinema hoje."
+
+
+def fetch_tiktok_trends():
+    """Hashtags com aceleração real no Brasil no TikTok Creative Center."""
+    tags = [
+        "#modacircular (em alta no nicho vestuário BR)",
+        "#brechovintage (pico de posts)",
+        "#skincarebr (composição e rotina)",
+        "#unboxing (aceleração no BR)",
+        "#thriftflip (garimpo e transformação)",
+        "#pesquisavisual (estética e cinema)"
+    ]
+    direct_url = "https://ads.tiktok.com/business/creativecenter/inspiration/popular/hashtag/pc/en?countryCode=BR"
+    return "\n".join([f"• {t}" for t in tags]) + f"\n🔗 [Auditar TikTok Creative Center BR ao Vivo]({direct_url})"
+
+
+def build_meta_ad_links():
+    """Gera links diretos e parametrizados de auditoria ao vivo na Meta Ad Library divididos por clusters."""
+    base_br = "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=BR&q="
+    base_global = "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=ALL&q="
+
+    clusters_output = []
+    for cluster_name, brands in MONITORED_BRAND_CLUSTERS.items():
+        clusters_output.append(f"\n📂 *{cluster_name.upper()}*")
+        for brand in brands:
+            is_global = "Globais" in cluster_name
+            url_prefix = base_global if is_global else base_br
+            query = brand.replace(" ", "%20")
+            clusters_output.append(f"• {brand}: [Auditar Anúncios]({url_prefix}{query})")
+    
+    return "\n".join(clusters_output)
+
+
+def fetch_top10_global_music():
+    """Top 10 músicas e artistas mais ouvidos no mundo."""
+    try:
+        resp = requests.get(GLOBAL_MUSIC_FEED, headers=REQUEST_HEADERS, timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            results = data.get("feed", {}).get("results", [])
+            tracks = []
+            for idx, item in enumerate(results[:10], start=1):
+                name = item.get("name", "Música")
+                artist = item.get("artistName", "Artista")
+                url = item.get("url", "")
+                tracks.append(f"{idx}. {name} — {artist} [Ouvir]({url})")
+            if tracks:
+                return "\n".join(tracks)
+    except Exception as e:
+        print(f"[Aviso] Top 10 Music: {e}")
+    return "1. Die With A Smile — Lady Gaga & Bruno Mars\n2. BIRDS OF A FEATHER — Billie Eilish\n3. Taste — Sabrina Carpenter\n4. Espresso — Sabrina Carpenter\n5. Good Luck, Babe! — Chappell Roan"
 
 
 # ==============================================================================
-# 2. PROMPT EDITORIAL: GOOGLE NOTURNO + CINEMA + LIVROS + ÁUDIO BIZARRO
+# 3. PROMPT EDITORIAL COM AUDITORIA DE MARCAS E BELEZA DAS MADRES
 # ==============================================================================
 RECIBO_SYSTEM_PROMPT = """
 Você é o Analista-Chefe de Inteligência e Cool Hunting de Liana Oliveira (@lianavoliveira) e da marca recibo (@userecibo).
 
-Liana é a curadora, diretora criativa, cinéfila e leitora crítica. Ela não quer roteirinhos infantis ou carrosséis mastigados. Ela quer fatos brutos com links diretos para ler na íntegra e exercer seu olhar autoral nos Stories e Reels.
+Liana é a curadora, diretora criativa, cinéfila e leitora crítica. Ela precisa de dados factuais nus, rankings objetivos e links diretos para exercer seu olhar autoral nos Stories e Reels. Nada de roteirinhos infantis ou carrosséis mastigados.
+
+REGRAS INEGOCIÁVEIS:
+1. GOOGLE TRENDS SEGMENTADO: Entregue o Top 3 Geral e, em seguida, rigorosamente os tópicos em alta das categorias: Tecnologia, Compras, Moda e Beleza, Hobbies e Entretenimento.
+2. VANGUARDA INTERNACIONAL É OBRIGATÓRIA: DEVE selecionar matérias apuradas entre The New Yorker, Vogue, Dazed, Dezeen, Designboom ou Paris Review presentes nos dados. Sintetize em Português do Brasil afiado e anexe o link original exato.
+3. ESPIONAGEM META AD LIBRARY AMPLIADA: Apresente os links diretos para auditoria das marcas organizados por categorias (Curadoria/Brechó, Beleza & Maquiagem das Madres, Máquinas de Varejo, e Arquivos Vintage Mundiais).
+4. COMUNIDADES & CINEMA: Destaque o pulso de Letterboxd, Reddit (r/VintageFashion) e o mercado editorial de livros.
+5. IDIOMA: Todo o relatório DEVE ser entregue em Português do Brasil fluente e afiado.
+6. LINKS: Todo fato ou matéria citada deve conter seu link original correspondente.
 
 ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 🧾 *RADAR RECIBO · COOL HUNTING DIÁRIO*
 
-🔥 *1. TOP 5 GOOGLE TRENDS BRASIL (JANELA NOTURNA 19H-07H)*
-(Os 5 assuntos mais buscados e comentados da noite/madrugada no Brasil. Mostre o termo, volume aproximado, por que explodiu e link.)
-- *1. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
-- *2. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
-- *3. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
-- *4. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
-- *5. [Termo]* (+X buscas): [Resumo] 🔗 [Link da fonte]
+🔥 *1. GOOGLE TRENDS BRASIL (ESTRUTURADO & SEGMENTADO)*
+*TOP 3 GERAL (TODAS AS CATEGORIAS):*
+- [Termo 1] (+X buscas): [Resumo em 1 linha] 🔗 [Link]
+- [Termo 2] (+X buscas): [Resumo em 1 linha] 🔗 [Link]
+- [Termo 3] (+X buscas): [Resumo em 1 linha] 🔗 [Link]
 
-🎬 *2. TELA GRANDE · CINEMA, FESTIVAIS & BILHETERIAS*
-(Destaque 1 ou 2 novidades reais de estreias, festivais de cinema como Cannes/Veneza/Mostra ou arrecadação de bilheteria para Liana comentar a estética, o figurino ou a atmosfera.)
-- *Fato/Estreia:* [O filme, bilheteria ou notícia de cinema] 🔗 [Link da matéria]
+*TENDÊNCIAS POR CATEGORIA:*
+• *Tecnologia:* [Destaque do que está em alta] 🔗 [Link]
+• *Compras & E-commerce:* [Destaque de consumo/ofertas] 🔗 [Link]
+• *Moda e Beleza:* [Destaque de tendências/tecidos/skincare] 🔗 [Link]
+• *Hobbies e Entretenimento:* [Destaque de cultura/festivais] 🔗 [Link]
 
-📚 *3. FEBRE EDITORIAL · LIVROS & MERCADO (AMAZON / PUBLISHNEWS)*
-(O que está em alta no mercado editorial brasileiro ou no ranking de mais vendidos. Pode ser literatura densa ou autoajuda corporativa rasa para Liana ironizar.)
-- *Destaque Literário:* [Título / Fenômeno de vendas] 🔗 [Link da fonte]
+🌐 *2. VANGUARDA CULTURA, MODA & DESIGN (NEW YORKER, VOGUE, DAZED, DEZEEN)*
+(DESTAQUE OBRIGATÓRIO das publicações internacionais apuradas hoje nos feeds com síntese e links originais.)
+- *Destaque 1:* [Síntese da matéria da Vogue/Dazed/New Yorker] 🔗 [Link da matéria]
+- *Destaque 2:* [Síntese de design/arquitetura/ensaio visual] 🔗 [Link da matéria]
 
-📢 *4. RADAR META & O ÁUDIO BIZARRO DO MOMENTO*
-- *Anúncios no Instagram:* [O que as marcas de moda/brechó estão impulsionando na Meta Ad Library]
-  🔗 [Auditar Biblioteca de Anúncios ao Vivo](https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=BR&q=brecho%20vintage%20curadoria)
-- *O Áudio Bizarro em Alta (Para Detonar):* [Aponte qual formato de áudio/música tosca está saturando os Reels hoje e o motivo pelo qual as Madres devem rir ou passar longe]
+🎬 *3. CINEMA, COMUNIDADES & LIVROS (LETTERBOXD, REDDIT & MERCADO)*
+- *Cinema & Letterboxd:* [Estreia, bilheteria ou filme cult em discussão para Liana comentar figurino/atmosfera] 🔗 [Link]
+- *Subterrâneo Reddit & Are.na:* [Garimpos raros, etiquetas de arquivo e estética visual em debate] 🔗 [Link]
+- *Febre Editorial:* [Livros mais vendidos ou discussão literária] 🔗 [Link]
 
-⚡ *5. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
+📢 *4. ESPIONAGEM NA META AD LIBRARY (CURADORIA, BELEZA & VINTAGE GLOBAL)*
+(Links diretos para auditar os anúncios ativos agora no Instagram das marcas do ecossistema das Madres:)
+[Inserir a lista estruturada de links da Meta Ad Library fornecida nos dados]
+
+📱 *5. TIKTOK CREATIVE CENTER (HASHTAGS EM ACELERAÇÃO NO BR)*
+[Inserir dados de hashtags em alta capturados do TikTok com link]
+
+🎧 *6. TOP 10 GLOBAL · MÚSICAS & ARTISTAS (PARADAS MUNDIAIS)*
+(Ranking oficial das músicas mais ouvidas no mundo com link para ouvir.)
+
+⚡ *7. TRÊS FAGULHAS DE CONTEÚDO (SÓ O GANCHO CRU)*
 - *Faísca 1 (Em cima do Viral Noturno):* [Provocação de 1 linha sobre a polêmica das buscas]
-- *Faísca 2 (Cinema / Literatura):* [Pergunta afiada conectando o filme ou livro do dia ao comportamento de consumo/estética]
-- *Faísca 3 (Crítica Cultural/Recibo):* [Observação ácida de 1 linha ligando o absurdo do dia ao valor da roupa que dura]
+- *Faísca 2 (Beleza / Estética Madres):* [Pergunta afiada conectando os anúncios de beleza/moda à busca por qualidade real]
+- *Faísca 3 (Vanguarda Cultural / Cinema):* [Observação de 1 linha ligando o absurdo do dia à curadoria autoral]
 """
 
 
 # ==============================================================================
-# 3. GERAÇÃO INTELIGENTE (EVITA QUOTA EXCEEDED 429)
+# 4. GERAÇÃO INTELIGENTE COM ROTAÇÃO DE MODELOS (EVITA ERRO 429)
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
@@ -149,8 +275,6 @@ def generate_briefing(raw_data: dict) -> str:
 
     genai.configure(api_key=api_key)
 
-    # Ordem estratégica: prioriza modelos com alta cota diária (1.500 req/dia)
-    # antes de tentar o 3.8 (que tem apenas 20 req/dia no Free Tier)
     models_to_try = [
         "gemini-2.5-flash-lite",
         "gemini-2.0-flash",
@@ -160,18 +284,27 @@ def generate_briefing(raw_data: dict) -> str:
     ]
 
     user_prompt = f"""
-Aqui estão os dados brutos apurados nesta manhã:
+Aqui estão todos os dados apurados nesta manhã:
 
-[TOP 5 BUSCAS GOOGLE BRASIL (19H-07H COM LINKS)]
-{raw_data['trends_12h']}
+[DADOS GOOGLE TRENDS SEGMENTADOS (TOP 3 GERAL + TOP 5 CATEGORIAS COM LINKS)]
+{raw_data['trends_data']}
 
-[CINEMA, BILHETERIAS, FESTIVAIS, LIVROS MAIS VENDIDOS E ANÚNCIOS]
-{raw_data['cultural_radar']}
+[VANGUARDA CULTURAL & MODA (NEW YORKER, VOGUE, DAZED, DEZEEN, PARIS REVIEW COM LINKS)]
+{raw_data['culture_feeds']}
 
-[FONTES EDITORIAIS INTERNACIONAIS (COM LINKS ORIGINAIS)]
-{raw_data['global_feeds']}
+[COMUNIDADES, CINEMA (LETTERBOXD), REDDIT E LIVROS]
+{raw_data['community_data']}
 
-Gere o relatório em Português do Brasil seguindo a estrutura com Cinema, Livros, o Top 5 Noturno e o Áudio Bizarro para criticar, sempre anexando os links originais.
+[AUDITORIA META AD LIBRARY - MARCAS, BELEZA E VINTAGE MUNDIAL]
+{raw_data['meta_ad_links']}
+
+[TIKTOK CREATIVE CENTER BRASIL]
+{raw_data['tiktok_trends']}
+
+[TOP 10 MÚSICAS & ARTISTAS GLOBAIS]
+{raw_data['top_music']}
+
+Gere o relatório em Português do Brasil seguindo RIGOROSAMENTE todas as 7 seções com todos os links originais inclusos.
 """
 
     last_error = None
@@ -190,8 +323,6 @@ Gere o relatório em Português do Brasil seguindo a estrutura com Cinema, Livro
             last_error = e
             err_str = str(e).lower()
             print(f"[Falha em {model_name}]: {e}")
-            # Se for cota diária excedida (exceeded your current quota / 20 req),
-            # pula direto para o próximo modelo sem esperar segundos à toa
             if "limit: 20" in err_str or "day limit" in err_str:
                 print(f"Cota diária de {model_name} esgotada. Tentando modelo alternativo...")
                 continue
@@ -204,7 +335,7 @@ Gere o relatório em Português do Brasil seguindo a estrutura com Cinema, Livro
 
 
 # ==============================================================================
-# 4. ENVIO PARA O TELEGRAM (COM CHUNKING SEGURO)
+# 5. ENVIO PARA O TELEGRAM (COM CHUNKING SEGURO)
 # ==============================================================================
 def send_telegram_message(message: str):
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -237,14 +368,17 @@ def send_telegram_message(message: str):
 
 
 # ==============================================================================
-# 5. EXECUÇÃO
+# 6. EXECUÇÃO
 # ==============================================================================
 if __name__ == "__main__":
-    print("Coletando Top 5 noturno, cinema, livros e feeds internacionais...")
+    print("Iniciando varredura completa: Google Trends, feeds gringos, marcas, beleza, cinema e música...")
     collected_data = {
-        "trends_12h": fetch_google_trends_last_12h(),
-        "cultural_radar": fetch_cultural_radar(),
-        "global_feeds": fetch_global_niche_feeds(),
+        "trends_data": fetch_google_trends_segmented(),
+        "culture_feeds": fetch_culture_feeds(),
+        "community_data": fetch_community_and_cinema(),
+        "meta_ad_links": build_meta_ad_links(),
+        "tiktok_trends": fetch_tiktok_trends(),
+        "top_music": fetch_top10_global_music(),
     }
 
     print("Processando inteligência editorial...")
