@@ -6,7 +6,7 @@ import requests
 import google.generativeai as genai
 
 # ==============================================================================
-# 1. FONTES: GOOGLE TRENDS NOTURNO, META ADS, CINEMA, LIVROS & CULTURA
+# 1. FONTES: GOOGLE TRENDS NOTURNO, CULTURA, LIVROS, CINEMA E META ADS
 # ==============================================================================
 GOOGLE_TRENDS_DAILY_BR = "https://trends.google.com/trending/rss?geo=BR"
 
@@ -18,16 +18,14 @@ GLOBAL_CULTURE_FEEDS = {
     "The New Yorker": "https://www.newyorker.com/feed/culture",
 }
 
-# Rastreamento específico de Cinema (festivais, bilheterias) e Literatura (Amazon/PublishNews)
 CULTURAL_RADAR_QUERIES = [
-    # Cinema & Lançamentos
+    # Cinema & Festivais
     "bilheteria cinema brasil lançamentos",
-    "festival de cinema cannes veneza mostra",
+    "festival de cinema cannes mostras",
     # Mercado Editorial & Livros
     "livros mais vendidos brasil amazon publishnews",
-    "mercado editorial literatura lançamento",
-    # Sinais Comerciais Meta
-    "brechó vintage anúncios Instagram",
+    # Movimento comercial
+    "brecho vintage anúncios criativos instagram",
 ]
 
 REQUEST_HEADERS = {
@@ -39,7 +37,7 @@ def fetch_google_trends_last_12h():
     """TOP 5 buscas do Google Brasil no recorte noturno (19h às 07h BRT)."""
     trends = []
     try:
-        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=6)
+        resp = requests.get(GOOGLE_TRENDS_DAILY_BR, headers=REQUEST_HEADERS, timeout=5)
         if resp.status_code == 200:
             root = ET.fromstring(resp.content)
             for item in root.findall(".//item")[:5]:
@@ -56,7 +54,7 @@ def fetch_google_trends_last_12h():
 
 
 def fetch_cultural_radar():
-    """Coleta dados de bilheteria/cinema e livros mais vendidos."""
+    """Coleta dados de cinema, festivais e livros mais vendidos."""
     signals = []
     for query in CULTURAL_RADAR_QUERIES:
         try:
@@ -70,7 +68,7 @@ def fetch_cultural_radar():
                     if title and link:
                         signals.append(f"[{query}] {title.strip()} | Link: {link.strip()}")
         except Exception as e:
-            print(f"[Aviso] Falha ao coletar {query}: {e}")
+            print(f"[Aviso] Falha em {query}: {e}")
     return "\n".join(signals) if signals else "Sem novidades de cinema/livros hoje."
 
 
@@ -98,7 +96,7 @@ def fetch_global_niche_feeds():
                         if t is not None and t.text and href:
                             niche_news.append(f"[{source_name}] {t.text.strip()} | Link: {href.strip()}")
         except Exception as e:
-            print(f"[Aviso] Ignorando feed lento ({source_name}): {e}")
+            print(f"[Aviso] Feed lento ({source_name}): {e}")
     return "\n".join(niche_news) if niche_news else "Sem notícias internacionais hoje."
 
 
@@ -126,7 +124,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 - *Fato/Estreia:* [O filme, bilheteria ou notícia de cinema] 🔗 [Link da matéria]
 
 📚 *3. FEBRE EDITORIAL · LIVROS & MERCADO (AMAZON / PUBLISHNEWS)*
-(O que está em alta no mercado editorial brasileiro ou no ranking de mais vendidos. Pode ser literatura contemporânea densa ou a autoajuda corporativa rasa do momento para Liana ironizar.)
+(O que está em alta no mercado editorial brasileiro ou no ranking de mais vendidos. Pode ser literatura densa ou autoajuda corporativa rasa para Liana ironizar.)
 - *Destaque Literário:* [Título / Fenômeno de vendas] 🔗 [Link da fonte]
 
 📢 *4. RADAR META & O ÁUDIO BIZARRO DO MOMENTO*
@@ -142,7 +140,7 @@ ESTRUTURA OBRIGATÓRIA DA RESPOSTA (FORMATO TELEGRAM):
 
 
 # ==============================================================================
-# 3. GERAÇÃO VIA GEMINI API (MODELO ATIVO)
+# 3. GERAÇÃO INTELIGENTE (EVITA QUOTA EXCEEDED 429)
 # ==============================================================================
 def generate_briefing(raw_data: dict) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
@@ -151,14 +149,18 @@ def generate_briefing(raw_data: dict) -> str:
 
     genai.configure(api_key=api_key)
 
+    # Ordem estratégica: prioriza modelos com alta cota diária (1.500 req/dia)
+    # antes de tentar o 3.8 (que tem apenas 20 req/dia no Free Tier)
     models_to_try = [
-        "gemini-3.8-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
         "gemini-flash-latest",
         "gemini-3.7-flash",
+        "gemini-3.8-flash",
     ]
 
     user_prompt = f"""
-Aqui estão os dados brutos e notícias apuradas nesta manhã:
+Aqui estão os dados brutos apurados nesta manhã:
 
 [TOP 5 BUSCAS GOOGLE BRASIL (19H-07H COM LINKS)]
 {raw_data['trends_12h']}
@@ -174,27 +176,31 @@ Gere o relatório em Português do Brasil seguindo a estrutura com Cinema, Livro
 
     last_error = None
     for model_name in models_to_try:
-        print(f"Processando radar com {model_name}...")
-        for attempt in range(1, 3):
-            try:
-                model = genai.GenerativeModel(
-                    model_name=model_name,
-                    system_instruction=RECIBO_SYSTEM_PROMPT,
-                )
-                response = model.generate_content(user_prompt)
-                if response and response.text:
-                    return response.text
-            except Exception as e:
-                last_error = e
-                err_text = str(e).lower()
-                print(f"[Tentativa {attempt}/2] Falha em {model_name}: {e}")
-                if "429" in err_text or "quota" in err_text:
-                    print("Aguardando 15s por limite de requisições...")
-                    time.sleep(15)
-                else:
-                    time.sleep(3)
+        print(f"Tentando gerar briefing com modelo: {model_name}...")
+        try:
+            model = genai.GenerativeModel(
+                model_name=model_name,
+                system_instruction=RECIBO_SYSTEM_PROMPT,
+            )
+            response = model.generate_content(user_prompt)
+            if response and response.text:
+                print(f"Sucesso com {model_name}!")
+                return response.text
+        except Exception as e:
+            last_error = e
+            err_str = str(e).lower()
+            print(f"[Falha em {model_name}]: {e}")
+            # Se for cota diária excedida (exceeded your current quota / 20 req),
+            # pula direto para o próximo modelo sem esperar segundos à toa
+            if "limit: 20" in err_str or "day limit" in err_str:
+                print(f"Cota diária de {model_name} esgotada. Tentando modelo alternativo...")
+                continue
+            elif "429" in err_str:
+                time.sleep(3)
+            else:
+                time.sleep(1)
 
-    raise RuntimeError(f"Erro em todos os modelos: {last_error}")
+    raise RuntimeError(f"Não foi possível gerar com nenhum modelo da lista: {last_error}")
 
 
 # ==============================================================================
